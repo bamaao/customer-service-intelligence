@@ -8,6 +8,7 @@ import { invokeService } from '@forge/api';
 import * as sampleData from './sampleData.js';
 import { handler } from './index.js';
 import { createMemoryProblemStore } from './investigationState.js';
+import { createMemoryObjectStore } from './objectStore.js';
 import { SERVICE_KEY, createReadHandlers } from './readModel.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -633,24 +634,42 @@ test('workspace search reads the stored problem and does not save another copy',
     tasks: [],
     recommendedActions: [],
   });
+  const objectStore = createMemoryObjectStore();
+  let puts = 0;
+  const put = objectStore.put.bind(objectStore);
+  objectStore.put = async (key, body) => {
+    puts += 1;
+    return put(key, body);
+  };
   const handlers = createReadHandlers({
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
     sampleData,
     problemStore,
+    objectStore,
   });
   const found = await handlers.searchProblemEvidence({
     context: { installation: installed },
     payload: { problemId: 'PRB-7', query: 'pool timeout' },
+  });
+  const expanded = await handlers.searchProblemEvidence({
+    context: { installation: installed },
+    payload: { problemId: 'PRB-7', query: 'exhaustion' },
   });
   const denied = await handlers.searchProblemEvidence({
     payload: { problemId: 'PRB-7', query: 'pool timeout' },
   });
 
   assert.equal(saves, 1);
+  assert.equal(puts, 4);
+  assert.ok(await objectStore.get('csi-index-vector-PRB-7'));
+  assert.ok(await objectStore.get('csi-index-graph-PRB-7'));
   assert.deepEqual(found.hits.map((hit) => hit.id), ['EV-1', 'HYP-0001']);
-  assert.equal(found.indexes.find((item) => item.kind === 'vector').storage, 'external');
+  assert.deepEqual(expanded.hits.map((hit) => hit.id), ['HYP-0001', 'EV-1']);
+  assert.equal(expanded.hits[0].status, 'Under Investigation');
+  assert.equal(found.indexes.find((item) => item.kind === 'vector').storage, 'object-store');
+  assert.equal(found.indexes.find((item) => item.kind === 'graph').storage, 'object-store');
   assert.equal(denied.source.kind, 'sample');
   assert.equal(denied.hits.length, 0);
 });
@@ -709,4 +728,6 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /confluence:globalPage:/);
   assert.match(manifest, /sql:/);
   assert.match(manifest, /engine: mysql/);
+  assert.match(manifest, /objectStore:/);
+  assert.match(manifest, /storageClass: standard/);
 });

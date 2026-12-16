@@ -275,12 +275,12 @@
     "sources": "证据来源",
     "index": {
       "keyword": "关键字索引，接在应用里",
-      "vector": "向量索引，不放在 Forge SQL",
-      "graph": "图索引，不放在 Forge SQL"
+      "vector": "向量索引，存在 Forge Object Store",
+      "graph": "图索引，存在 Forge Object Store"
     },
     "storage": {
       "adapter": "可替换",
-      "external": "外部"
+      "object-store": "对象存储"
     },
     "source": {
       "jsm_ticket": "JSM 工单",

@@ -1,0 +1,63 @@
+import { createHash } from 'node:crypto';
+
+async function forgeClient(client) {
+  if (client) {
+    return client;
+  }
+  const loaded = await import('@forge/object-store');
+  return loaded.default;
+}
+
+export function createForgeObjectStore(client, fetchImpl = globalThis.fetch) {
+  return {
+    async put(key, body) {
+      const bytes = Buffer.from(body);
+      const fos = await forgeClient(client);
+      const signed = await fos.createUploadUrl({
+        key,
+        length: bytes.length,
+        checksum: createHash('sha256').update(bytes).digest('base64'),
+        checksumType: 'SHA256',
+        overwrite: true,
+      });
+      if (!signed?.url) {
+        throw new Error('object store upload failed');
+      }
+      const response = await fetchImpl(signed.url, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: bytes,
+      });
+      if (!response.ok) {
+        throw new Error('object store upload failed');
+      }
+    },
+    async get(key) {
+      const fos = await forgeClient(client);
+      const signed = await fos.createDownloadUrl(key);
+      if (!signed?.url) {
+        return undefined;
+      }
+      const response = await fetchImpl(signed.url);
+      if (response.status === 404) {
+        return undefined;
+      }
+      if (!response.ok) {
+        throw new Error('object store download failed');
+      }
+      return response.text();
+    },
+  };
+}
+
+export function createMemoryObjectStore() {
+  const objects = new Map();
+  return {
+    async put(key, body) {
+      objects.set(key, String(body));
+    },
+    async get(key) {
+      return objects.has(key) ? objects.get(key) : undefined;
+    },
+  };
+}

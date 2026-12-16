@@ -3,8 +3,8 @@ export const customerServicePack = {
   evidenceSources: ['jsm_ticket', 'confluence_page', 'incident', 'bug', 'pull_request'],
   indexes: {
     keyword: { storage: 'adapter' },
-    vector: { storage: 'external' },
-    graph: { storage: 'external' },
+    vector: { storage: 'object-store' },
+    graph: { storage: 'object-store' },
   },
 };
 

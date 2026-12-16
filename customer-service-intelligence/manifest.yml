@@ -28,6 +28,9 @@ modules:
   sql:
     - key: csi-sql
       engine: mysql
+  objectStore:
+    - key: csi-objects
+      storageClass: standard
   scheduledTrigger:
     - key: sql-migration
       function: sqlMigration

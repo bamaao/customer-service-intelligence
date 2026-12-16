@@ -40,6 +40,7 @@ export function createReadHandlers({
   now = () => new Date().toISOString(),
   jira,
   problemStore,
+  objectStore,
   actionWriter,
 } = {}) {
   return {
@@ -72,7 +73,7 @@ export function createReadHandlers({
       evidenceSources: customerServicePack.evidenceSources,
       indexes: indexCatalog(),
     }),
-    searchProblemEvidence: (request) => searchEvidence(request, { problemStore }),
+    searchProblemEvidence: (request) => searchEvidence(request, { problemStore, objectStore }),
     getKnowledgeIntelligence: () =>
       read('/v1/knowledge', invokeService, () => sampleData.getKnowledgeIntelligence()),
   };
@@ -231,7 +232,22 @@ async function collectedSearch({ allowed, reason, query, read, action, at }) {
   }
 }
 
-async function searchEvidence(request, { problemStore }) {
+function mergeHits(groups) {
+  const hits = [];
+  const seen = new Set();
+  for (const group of groups) {
+    for (const hit of group) {
+      if (seen.has(hit.id)) {
+        continue;
+      }
+      seen.add(hit.id);
+      hits.push(hit);
+    }
+  }
+  return hits;
+}
+
+async function searchEvidence(request, { problemStore, objectStore }) {
   const problemId = request?.payload?.problemId;
   const decision = authorize(request?.context, 'jsm.queue');
   const indexes = indexCatalog();
@@ -248,12 +264,25 @@ async function searchEvidence(request, { problemStore }) {
   if (!state) {
     return { found: false, problemId, source: { kind: 'keyword' }, hits: [], indexes };
   }
-  const index = createRetrievalIndex('keyword', documentsFromProblem(state));
+  if (!objectStore) {
+    throw new Error('object store is not configured');
+  }
+  const documents = documentsFromProblem(state);
+  const options = { objectStore, problemId };
+  const vector = createRetrievalIndex('vector', documents, customerServicePack, options);
+  const graph = createRetrievalIndex('graph', documents, customerServicePack, options);
+  await vector.save();
+  await graph.save();
+  const keyword = createRetrievalIndex('keyword', documents);
   return {
     found: true,
     problemId,
-    source: { kind: 'keyword' },
-    hits: index.search(request.payload.query),
+    source: { kind: 'object-store' },
+    hits: mergeHits([
+      keyword.search(request.payload.query),
+      await vector.search(request.payload.query),
+      await graph.search(request.payload.query),
+    ]),
     indexes,
   };
 }

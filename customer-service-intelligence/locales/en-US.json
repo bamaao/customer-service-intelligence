@@ -275,12 +275,12 @@
     "sources": "Evidence sources",
     "index": {
       "keyword": "Keyword index, attached in the app",
-      "vector": "Vector index, not stored in Forge SQL",
-      "graph": "Graph index, not stored in Forge SQL"
+      "vector": "Vector index, stored in Forge Object Store",
+      "graph": "Graph index, stored in Forge Object Store"
     },
     "storage": {
       "adapter": "Replaceable",
-      "external": "External"
+      "object-store": "Object store"
     },
     "source": {
       "jsm_ticket": "JSM ticket",
