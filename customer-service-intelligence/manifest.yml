@@ -26,3 +26,19 @@ translations:
 app:
   runtime:
     name: nodejs24.x
+  id: ari:cloud:ecosystem::app/180b4401-bbe7-498b-9bcd-b22b7f010d43
+services:
+  - key: csi
+    containers:
+      - key: csi
+        tag: "20261216.1"
+        resources:
+          cpu: "1"
+          memory: "2Gi"
+        health:
+          type: http
+          route:
+            path: /health
+    scaling:
+      min: 1
+      max: 1

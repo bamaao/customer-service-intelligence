@@ -23,11 +23,11 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用还没有 `app.id`，也还没有容器服务。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，`development` 环境当前是 3.0.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
-页面仍然只调用 resolver。resolver 在容器可用时用 `invokeService('csi')` 转发五个读接口；清单里还没有容器时，返回原来的样例读模型。服务 key 预定为 `csi`，注册之前不写入 `manifest.yml`。
+页面仍然只调用 resolver。resolver 在容器可用时用 `invokeService('csi')` 转发五个读接口；容器不可用时返回原来的样例读模型。
 
 ## 约束
 
@@ -49,11 +49,11 @@ Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。
 
 ### 3. Resolver 转发（已完成）
 
-页面仍然只调用 resolver，不直接请求容器。resolver 通过 `@forge/api` 的 `invokeService('csi', { method: 'GET', path })` 转发 workspace、ticket、problem、customer、knowledge。Forge 报 `INVALID_CONTAINER_SERVICE_ERR` 或 `API_NOT_READY_ERR` 时返回同一形状的样例。容器返回的 HTTP 错误不会被样例盖住。`manifest.yml` 仍未写入 `services`。`npm test` 10 项通过。
+页面仍然只调用 resolver，不直接请求容器。resolver 通过 `@forge/api` 的 `invokeService('csi', { method: 'GET', path })` 转发 workspace、ticket、problem、customer、knowledge。Forge 报 `INVALID_CONTAINER_SERVICE_ERR` 或 `API_NOT_READY_ERR` 时返回同一形状的样例。容器返回的 HTTP 错误不会被样例盖住。`npm test` 10 项通过。
 
-### 4. 注册与容器
+### 4. 注册与容器（已完成）
 
-`forge register` 时应用名称用 Customer Service Intelligence。构建 `linux/amd64` 镜像，非 root UID 1000，`GET /health` 返回 200–399。镜像标签不用 `latest`。部署通过后再把服务写入清单。
+应用名称是 Customer Service Intelligence，个人开发者空间同名。`development` 先以 2.0.0 部署成功，随后才把 `services` 写入清单。镜像 `20261216.1` 是 `linux/amd64`，进程用户 `1000:1000`，`GET /health` 返回 200，标签不是 `latest`。带服务的部署是 3.0.0，并确认了主版本升级。服务 key 与容器 key 都是 `csi`，之后不能自行改名或删除。
 
 ### 5. Phase 1：客服智能基础
 

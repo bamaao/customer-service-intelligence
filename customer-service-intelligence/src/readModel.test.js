@@ -146,8 +146,11 @@ test('pages call resolvers and do not request the container', async () => {
   }
 });
 
-test('manifest does not register the container service yet', async () => {
+test('manifest points the csi service at a versioned image', async () => {
   const manifest = await readFile(path.join(root, '..', 'manifest.yml'), 'utf8');
-  assert.doesNotMatch(manifest, /^services:/m);
-  assert.doesNotMatch(manifest, /invokeService/);
+  assert.match(manifest, /^services:/m);
+  assert.match(manifest, /key: csi/);
+  assert.match(manifest, /tag: "20261216\.1"/);
+  assert.doesNotMatch(manifest, /tag:\s*"?latest"?/);
+  assert.match(manifest, /path: \/health/);
 });
