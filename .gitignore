@@ -1,0 +1,33 @@
+# Rust build output (csi-service)
+target/
+
+# Node / Forge dependencies and local state (customer-service-intelligence)
+node_modules/
+.forge/
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Local databases and runtime data
+*.sqlite
+*.sqlite3
+*.db
+
+# Operating system files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Editors
+.idea/
+*.swp
+*~

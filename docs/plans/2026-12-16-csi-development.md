@@ -1,0 +1,78 @@
+# Customer Service Intelligence 开发计划
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+
+**Goal:** 在已有 UI Kit 页面上，按 v2 路线把 Customer Service Intelligence 做成可恢复的客服智能应用。
+
+**Architecture:** 页面继续用 Forge UI Kit，不改 Custom UI。Node resolver 只做入口、用户身份和调用转发。Problem Resolution Engine 与 Hybrid Wiki-RAG 放在 Rust + Axum 服务里，以后以 Forge Container 部署。容器无状态；调查状态和知识产物最终进 Forge SQL 与 Object Store。
+
+**Tech Stack:** Forge UI Kit、`@forge/react` resolver、Rust、Axum、Forge Container（Preview）、Forge SQL、Forge Object Store。
+
+**参考：** `Customer_Service_Intelligence_v2.0.md` 第 8、18、19 章。页面原型在 `pages/`。Forge 应用目录是 `customer-service-intelligence/`。Axum 服务在并列的 `csi-service/`，不放进应用目录，避免被 `forge deploy` 打包。
+
+---
+
+## 已完成
+
+UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快照：
+
+- Service Workspace
+- Ticket Intelligence
+- Problem Resolution
+- Customer 360
+- Knowledge Intelligence
+- 页面之间的关系
+
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用还没有 `app.id`，也还没有容器服务。
+
+`csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。页面 resolver 仍返回样例，还没有转发到这个服务。
+
+## 约束
+
+- 事实、推断、假设必须分开。诊断和人工审核不能把假设改成已确认根因。
+- 长任务拆成可恢复步骤。服务重启后从持久化状态继续，不靠页面内存。
+- Forge Functions 保持 Node.js。容器内不使用 `@forge/*` SDK，访问 Forge 存储走 REST。
+- 在 Forge 上注册并创建容器仓库之前，不把 `services` 写进 `manifest.yml`。第一次加入会提升应用主版本，而且服务 key 不能自行改名或删除。
+- 没有 Jira 站点时，不假装已经接通 JSM。样例数字保持为样例。
+
+## 顺序
+
+### 1. 读模型服务（已完成）
+
+`csi-service/` 已提供 `GET /health` 和五个读接口。JSON 字段与现有页面一致。`cargo test` 9 项通过，包括假设仍为待验证、没有调查步骤的 Problem、未知对象。页面 resolver 仍使用同一份样例，等容器调用接上后再切换。
+
+### 2. 调查状态（已完成）
+
+`GET /v1/problems/{id}/investigation` 返回步骤、证据、假设、任务和审计。`POST /v1/problems/{id}/diagnostics` 与 `POST /v1/problems/{id}/reviews` 只追加任务和审计记录。假设 A 保持 `Under Investigation`，假设 B 保持 `Proposed`，不会写成 `Confirmed`。没有调查快照的 Problem 返回 `no_investigation`，未知 Problem 返回 `unknown_problem`。存储接口是 `InvestigationStore`，默认 `MemoryStore`。`cargo test` 14 项通过。
+
+### 3. Resolver 转发
+
+页面仍然只调用 resolver。resolver 在容器可用时用 `invokeService` 转发；本地没有容器时继续返回同一形状的读模型。页面组件不直接请求容器。
+
+### 4. 注册与容器
+
+`forge register` 时应用名称用 Customer Service Intelligence。构建 `linux/amd64` 镜像，非 root UID 1000，`GET /health` 返回 200–399。镜像标签不用 `latest`。部署通过后再把服务写入清单。
+
+### 5. Phase 1：客服智能基础
+
+接通授权范围内的 JSM 工单、相似工单和 Confluence 检索。工作台数字改为队列统计，不再用手写样例冒充实时数据。补上权限过滤和基础审计。JSM 工单面板仍用 UI Kit。
+
+### 6. Phase 2：问题解决引擎
+
+Problem、Investigation、Evidence 和任务依赖持久化到 Forge SQL。调查可中断后恢复。多个工单可以关联到同一个 Problem。页面上的 PRE 改读这份状态。
+
+### 7. Phase 3：根因与方案
+
+假设保留支持证据和反向证据。方案必须带验证标准。验证失败回到调查，而不是直接关闭。Incident、Bug、PR 只作为证据来源，不自动当成根因。
+
+### 8. Phase 4：受控动作与知识回写
+
+按风险策略执行 JSM 更新、Bug 关联和 Confluence 草稿。高风险动作要审批。写操作带幂等键和审计。解决结果进入知识生命周期：待编译、待审核、已发布。
+
+### 9. Phase 5：客户成功
+
+Customer 360 改用真实工单、Problem 和 SLA 记录。风险说明给出规则依据，不显示成预测概率。管理报告替换 Analytics 占位页。
+
+### 10. Phase 6：平台扩展
+
+Domain Pack、更多数据源和可替换的检索索引。向量和图不绑死在 Forge SQL 上。Agent Workspace 只作为调查入口，不保存唯一状态。

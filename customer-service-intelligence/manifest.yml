@@ -1,0 +1,28 @@
+modules:
+  jira:globalPage:
+    - key: csi-home
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title:
+        i18n: page.title
+  function:
+    - key: resolver
+      handler: index.handler
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+translations:
+  resources:
+    - key: en-US
+      path: locales/en-US.json
+    - key: zh-CN
+      path: locales/zh-CN.json
+  fallback:
+    default: en-US
+    zh-TW:
+      - zh-CN
+app:
+  runtime:
+    name: nodejs24.x
