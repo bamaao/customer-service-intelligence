@@ -115,7 +115,7 @@ export function buildLiveTicket({ issue, similar, pages }) {
   };
 }
 
-export async function loadLiveWorkspace(jira) {
+export async function loadQueueFacts(jira) {
   const [open, high, unassigned, sla, issues] = await Promise.all([
     jira.count(OPEN_JQL),
     jira.count(HIGH_JQL),
@@ -123,7 +123,11 @@ export async function loadLiveWorkspace(jira) {
     optionalCount(jira, SLA_JQL),
     jira.search(QUEUE_LIST_JQL, 10),
   ]);
-  return workspaceFromCounts({ open, high, unassigned, sla, issues });
+  return { open, high, unassigned, sla, issues };
+}
+
+export async function loadLiveWorkspace(jira) {
+  return workspaceFromCounts(await loadQueueFacts(jira));
 }
 
 async function optionalCount(jira, jql) {

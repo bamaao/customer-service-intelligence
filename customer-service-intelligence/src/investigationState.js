@@ -347,6 +347,9 @@ export function createMemoryProblemStore() {
       records.set(state.id, stored);
       return structuredClone(stored);
     },
+    async list() {
+      return [...records.values()].map((item) => structuredClone(item));
+    },
   };
 }
 

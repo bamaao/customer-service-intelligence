@@ -15,7 +15,8 @@ import {
   submitReview,
   toResolution,
 } from './investigationState.js';
-import { buildLiveTicket, confluenceCql, loadLiveWorkspace, similarJql } from './queue.js';
+import { customerFromFacts, managementFromFacts } from './customerReport.js';
+import { buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
 
 export const SERVICE_KEY = 'csi';
 
@@ -60,12 +61,10 @@ export function createReadHandlers({
       changeAction(request, problemStore, (state, payload) => decideAction(state, payload), actionWriter),
     submitProblemKnowledge: (request) =>
       changeProblem(request, 'knowledge', { problemStore }),
-    getCustomer360: ({ payload } = {}) =>
-      read(
-        `/v1/customers/${encodeURIComponent(payload?.customerId || 'acme')}`,
-        invokeService,
-        () => sampleData.getCustomer360(payload?.customerId),
-      ),
+    getCustomer360: (request) =>
+      readCustomer(request?.context, request?.payload, { invokeService, sampleData, jira, problemStore }),
+    getManagementReport: (request) =>
+      readReport(request?.context, { invokeService, sampleData, jira, problemStore }),
     getKnowledgeIntelligence: () =>
       read('/v1/knowledge', invokeService, () => sampleData.getKnowledgeIntelligence()),
   };
@@ -222,6 +221,54 @@ async function collectedSearch({ allowed, reason, query, read, action, at }) {
     }
     throw error;
   }
+}
+
+async function readCustomer(context, payload, { invokeService, sampleData, jira, problemStore }) {
+  const customerId = payload?.customerId || 'acme';
+  const decision = authorize(context, 'jsm.queue');
+  if (!decision.allowed) {
+    const body = await read(
+      `/v1/customers/${encodeURIComponent(customerId)}`,
+      invokeService,
+      () => sampleData.getCustomer360(customerId),
+    );
+    return { ...body, source: { kind: 'sample', reason: decision.reason } };
+  }
+  const facts = await requireQueue(jira);
+  const problems = await requireProblems(problemStore);
+  return customerFromFacts({ customerId, ...facts, problems });
+}
+
+async function readReport(context, { invokeService, sampleData, jira, problemStore }) {
+  const decision = authorize(context, 'jsm.queue');
+  if (!decision.allowed) {
+    const body = await read('/v1/customers/acme', invokeService, () => sampleData.getCustomer360('acme'));
+    const customer = body.customer;
+    return {
+      source: { kind: 'sample', reason: decision.reason },
+      metrics: customer?.metrics || [],
+      findings: customer?.risk ? [{ label: customer.risk.label, basis: customer.risk.text, tone: 'warning' }] : [],
+      problemStatuses: [],
+      knowledgeStatuses: [],
+    };
+  }
+  const facts = await requireQueue(jira);
+  const problems = await requireProblems(problemStore);
+  return managementFromFacts({ ...facts, problems });
+}
+
+async function requireQueue(jira) {
+  if (typeof jira?.count !== 'function' || typeof jira?.search !== 'function') {
+    throw new Error('jira reader is not configured');
+  }
+  return loadQueueFacts(jira);
+}
+
+async function requireProblems(problemStore) {
+  if (typeof problemStore?.list !== 'function') {
+    throw new Error('problem store is not configured');
+  }
+  return problemStore.list();
 }
 
 async function readProblem(context, payload, { invokeService, sampleData, problemStore }) {

@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.0.0，服务 key 是 `csi`。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.1.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -81,9 +81,11 @@ JSM 备注、Bug 关联和状态变更先进入待审批，批准后才以当前
 
 development 已部署 6.0.0。主版本升级来自新增 `write:jira-work` 和 `write:confluence-content`。`npm test` 44 项通过。
 
-### 9. Phase 5：客户成功
+### 9. Phase 5：客户成功（已完成）
 
-Customer 360 改用真实工单、Problem 和 SLA 记录。风险说明给出规则依据，不显示成预测概率。管理报告替换 Analytics 占位页。
+已安装时，客户视图和管理报告读取当前用户能看到的服务台队列、Forge SQL 里的 Problem，以及能查到的解决时限。SLA 字段不存在时不显示 0。风险说明是计数规则：超时、高优先级、未分配、仍在调查，或这些都不存在。页面不写概率。假设数量单独列出，并且标明不是已确认根因。产品版本没有来源时显示为没有记录。未安装时两页仍显示标明样例的数据。
+
+Analytics 占位页改为这份管理报告。development 已部署 6.1.0。`npm test` 47 项通过。
 
 ### 10. Phase 6：平台扩展
 

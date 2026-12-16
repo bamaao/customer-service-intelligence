@@ -282,6 +282,37 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       }
       return state;
     },
+    async list() {
+      await ensure();
+      const [problems, evidence, hypotheses, knowledge] = await Promise.all([
+        query(sql, 'SELECT problem_id, summary, status FROM problems ORDER BY problem_id'),
+        query(
+          sql,
+          'SELECT problem_id, evidence_id, evidence_type, source_object_id, summary FROM evidence ORDER BY evidence_id',
+        ),
+        query(sql, 'SELECT problem_id, hypothesis_id, status FROM hypotheses ORDER BY hypothesis_id'),
+        query(sql, 'SELECT problem_id, knowledge_id, title, status FROM knowledge_records ORDER BY knowledge_id'),
+      ]);
+      return problems.rows.map((item) => ({
+        id: item.problem_id,
+        summary: item.summary,
+        status: item.status,
+        evidence: evidence.rows
+          .filter((row) => row.problem_id === item.problem_id)
+          .map((row) => ({
+            id: row.evidence_id,
+            evidenceType: row.evidence_type,
+            sourceObjectId: row.source_object_id,
+            summary: row.summary,
+          })),
+        hypotheses: hypotheses.rows
+          .filter((row) => row.problem_id === item.problem_id)
+          .map((row) => ({ id: row.hypothesis_id, status: row.status })),
+        knowledge: knowledge.rows
+          .filter((row) => row.problem_id === item.problem_id)
+          .map((row) => ({ id: row.knowledge_id, title: row.title, status: row.status })),
+      }));
+    },
   };
 }
 

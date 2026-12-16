@@ -16,6 +16,7 @@ import { NavigationProvider, StaticNavigation, useAppNavigation } from './naviga
 import { PlaceholderPage } from './PlaceholderPage';
 import { ServiceWorkspace } from './ServiceWorkspace';
 import { Customer360 } from './Customer360';
+import { ManagementReport } from './ManagementReport';
 import { KnowledgeIntelligence } from './KnowledgeIntelligence';
 import { PageRelationship } from './PageRelationship';
 import { ProblemResolution } from './ProblemResolution';
@@ -161,6 +162,10 @@ const Page = () => {
   if (customerMatch) {
     const customerId = customerMatch[1] ? decodeURIComponent(customerMatch[1]) : 'acme';
     return <Customer360 customerId={customerId} />;
+  }
+
+  if (path === '/analytics-reports') {
+    return <ManagementReport />;
   }
 
   if (path === '/knowledge-base') {

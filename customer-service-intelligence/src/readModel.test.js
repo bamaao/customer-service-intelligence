@@ -117,10 +117,10 @@ test('missing container returns the same sample read model', async () => {
     ...sampleData.getProblemResolution('PRB-9999'),
     source: { kind: 'sample', reason: 'jsm_not_connected' },
   });
-  assert.deepEqual(
-    await handlers.getCustomer360({ payload: { customerId: 'missing' } }),
-    sampleData.getCustomer360('missing'),
-  );
+  assert.deepEqual(await handlers.getCustomer360({ payload: { customerId: 'missing' } }), {
+    ...sampleData.getCustomer360('missing'),
+    source: { kind: 'sample', reason: 'jsm_not_connected' },
+  });
   assert.deepEqual(await handlers.getKnowledgeIntelligence(), sampleData.getKnowledgeIntelligence());
 });
 
@@ -332,6 +332,58 @@ test('an authorized queue failure is not replaced by sample data', async () => {
     }),
     /queue failed/,
   );
+});
+
+test('an installation builds customer and report figures from the queue and stored problems', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: 'Timeouts',
+    status: 'Investigation',
+    tickets: ['SD-1'],
+    steps: [],
+    hypotheses: [{ id: 'HYP-0001', status: 'Under Investigation', title: 'Pool' }],
+    evidence: [{ id: 'EV-1', evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Timeout incident' }],
+    knowledge: [{ id: 'KNW-1', title: 'Runbook', status: 'Pending review' }],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  let containerCalls = 0;
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      containerCalls += 1;
+      throw new Error('container is not the customer record');
+    },
+    sampleData,
+    problemStore,
+    jira: {
+      async count(jql) {
+        if (String(jql).includes('breached')) return 2;
+        if (String(jql).includes('priority')) return 1;
+        if (String(jql).includes('assignee')) return 0;
+        return 4;
+      },
+      async search() {
+        return [{ key: 'SD-1', summary: 'Timeout', priority: 'High', status: 'Open', project: 'Support' }];
+      },
+    },
+  });
+  const context = { installation: installed };
+  const customer = await handlers.getCustomer360({ context, payload: { customerId: 'acme' } });
+  const report = await handlers.getManagementReport({ context });
+
+  assert.equal(containerCalls, 0);
+  assert.equal(customer.source.kind, 'jsm');
+  assert.equal(customer.customer.risk.basis, 'customer.basisBreached');
+  assert.equal(customer.customer.risk.count, 2);
+  assert.equal(customer.customer.incidents[0].id, 'INC-1');
+  assert.equal(customer.customer.name, 'customer.serviceDesk');
+  assert.equal(report.knowledgeStatuses[0].status, 'Pending review');
+  assert.equal(report.findings.at(-1).confirmed, 0);
+  assert.doesNotMatch(JSON.stringify(customer.customer.risk), /probability|%/);
 });
 
 test('an installation reads the ticket, similar tickets, and confluence without a conclusion', async () => {

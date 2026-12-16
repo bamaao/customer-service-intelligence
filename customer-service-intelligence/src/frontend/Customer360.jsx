@@ -135,9 +135,17 @@ export const Customer360 = ({ customerId }) => {
   }
 
   const customer = data.customer;
+  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
+  const explain = (item) =>
+    text(item.basis, item.count == null ? undefined : { count: item.count, confirmed: item.confirmed });
 
   return (
     <Stack space="space.300">
+      {sampleNotice ? (
+        <SectionMessage appearance="information" title={text('customer.sampleTitle')}>
+          <Text>{text(`customer.sample.${sampleNotice}`)}</Text>
+        </SectionMessage>
+      ) : null}
       <Inline spread="space-between" alignBlock="center">
         <Inline space="space.150" alignBlock="center">
           <Icon glyph="office-building" label="" size="medium" />
@@ -148,7 +156,7 @@ export const Customer360 = ({ customerId }) => {
             <Text color="color.text.subtle">{`${text(customer.segment)} · ${text(customer.plan)}`}</Text>
           </Stack>
         </Inline>
-        <Lozenge appearance="success">{text(customer.status)}</Lozenge>
+        <Lozenge appearance={customer.statusTone || 'success'}>{text(customer.status)}</Lozenge>
       </Inline>
 
       <Inline shouldWrap space="space.200" alignBlock="start">
@@ -181,23 +189,28 @@ export const Customer360 = ({ customerId }) => {
         <Heading size="small" as="h2">
           {text('customer.recentProblems')}
         </Heading>
-        <List type="unordered">
-          {customer.recentProblems.map((problem) => (
-            <ListItem key={problem.problemId}>
-              <ProblemLink
-                summary={text(problem.summary)}
-                problemId={problem.problemId}
-                navigate={navigate}
-              />
-            </ListItem>
-          ))}
-        </List>
+        {customer.recentProblems.length ? (
+          <List type="unordered">
+            {customer.recentProblems.map((problem) => (
+              <ListItem key={problem.problemId}>
+                <ProblemLink
+                  summary={text(problem.summary)}
+                  problemId={problem.problemId}
+                  navigate={navigate}
+                />
+              </ListItem>
+            ))}
+          </List>
+        ) : (
+          <Text>{text('customer.noProblems')}</Text>
+        )}
       </Stack>
 
       <Stack space="space.100">
         <Heading size="small" as="h2">
           {text('customer.incidents')}
         </Heading>
+        {customer.incidents.length ? (
         <List type="unordered">
           {customer.incidents.map((incident) => (
             <ListItem key={incident.id}>
@@ -212,6 +225,9 @@ export const Customer360 = ({ customerId }) => {
             </ListItem>
           ))}
         </List>
+        ) : (
+          <Text>{text('customer.noIncidents')}</Text>
+        )}
       </Stack>
 
       <Stack space="space.150">
@@ -225,7 +241,7 @@ export const Customer360 = ({ customerId }) => {
               <Lozenge appearance={PRODUCT_APPEARANCE[item.tone] || 'neutral'}>{text(item.status)}</Lozenge>
             </Inline>
             <Text size="small" color="color.text.subtle">
-              {text(item.basis)}
+              {explain(item)}
             </Text>
           </Stack>
         ))}
@@ -235,8 +251,8 @@ export const Customer360 = ({ customerId }) => {
         <Heading size="small" as="h2">
           {text('customer.risk')}
         </Heading>
-        <Lozenge appearance="warning">{text(customer.risk.label)}</Lozenge>
-        <Text>{text(customer.risk.text)}</Text>
+        <Lozenge appearance={customer.risk.tone || 'warning'}>{text(customer.risk.label)}</Lozenge>
+        <Text>{customer.risk.basis ? explain(customer.risk) : text(customer.risk.text)}</Text>
       </Stack>
     </Stack>
   );
