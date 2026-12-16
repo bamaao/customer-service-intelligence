@@ -25,7 +25,9 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 
 Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用还没有 `app.id`，也还没有容器服务。
 
-`csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。页面 resolver 仍返回样例，还没有转发到这个服务。
+`csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
+
+页面仍然只调用 resolver。resolver 在容器可用时用 `invokeService('csi')` 转发五个读接口；清单里还没有容器时，返回原来的样例读模型。服务 key 预定为 `csi`，注册之前不写入 `manifest.yml`。
 
 ## 约束
 
@@ -45,9 +47,9 @@ Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。
 
 `GET /v1/problems/{id}/investigation` 返回步骤、证据、假设、任务和审计。`POST /v1/problems/{id}/diagnostics` 与 `POST /v1/problems/{id}/reviews` 只追加任务和审计记录。假设 A 保持 `Under Investigation`，假设 B 保持 `Proposed`，不会写成 `Confirmed`。没有调查快照的 Problem 返回 `no_investigation`，未知 Problem 返回 `unknown_problem`。存储接口是 `InvestigationStore`，默认 `MemoryStore`。`cargo test` 14 项通过。
 
-### 3. Resolver 转发
+### 3. Resolver 转发（已完成）
 
-页面仍然只调用 resolver。resolver 在容器可用时用 `invokeService` 转发；本地没有容器时继续返回同一形状的读模型。页面组件不直接请求容器。
+页面仍然只调用 resolver，不直接请求容器。resolver 通过 `@forge/api` 的 `invokeService('csi', { method: 'GET', path })` 转发 workspace、ticket、problem、customer、knowledge。Forge 报 `INVALID_CONTAINER_SERVICE_ERR` 或 `API_NOT_READY_ERR` 时返回同一形状的样例。容器返回的 HTTP 错误不会被样例盖住。`manifest.yml` 仍未写入 `services`。`npm test` 10 项通过。
 
 ### 4. 注册与容器
 

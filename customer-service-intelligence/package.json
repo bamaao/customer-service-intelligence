@@ -2,8 +2,13 @@
   "name": "customer-service-intelligence",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Customer Service Intelligence Forge app, UI Kit",
+  "scripts": {
+    "test": "node --test src/readModel.test.js"
+  },
   "dependencies": {
+    "@forge/api": "8.6.1",
     "@forge/bridge": "7.5.0",
     "@forge/react": "12.6.1",
     "@forge/resolver": "2.0.2",
