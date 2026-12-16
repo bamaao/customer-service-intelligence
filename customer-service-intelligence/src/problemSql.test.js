@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createSqlProblemStore } from './problemSql.js';
-import { recordDiagnostic } from './investigationState.js';
+import {
+  openProblem,
+  proposeHypothesis,
+  proposeSolution,
+  recordDiagnostic,
+  recordEvidence,
+  recordValidation,
+} from './investigationState.js';
 
 function scriptedSql(responses) {
   const calls = [];
@@ -123,6 +130,32 @@ test('a saved investigation reloads tickets, evidence, and task dependency', asy
   assert.equal(loaded.hypotheses[0].status, 'Under Investigation');
   assert.equal(loaded.tasks[0].dependsOnTaskId, null);
   assert.equal(loaded.evidence[0].sourceObjectId, 'SD-2');
+});
+
+test('solution criteria and evidence links are stored with the hypothesis', async () => {
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'Timeouts' });
+  state = recordEvidence(state, { evidenceType: 'pull_request', sourceObjectId: 'PR-9', summary: 'Config commit' });
+  state = proposeHypothesis(state, {
+    title: 'Pool exhaustion',
+    supportingEvidenceIds: ['EV-0001'],
+  });
+  state = proposeSolution(state, {
+    hypothesisId: 'HYP-0001',
+    summary: 'Restore the limit',
+    validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+  });
+  state = recordValidation(state, { planId: 'PLN-0001', result: 'Passed' });
+  const sql = scriptedSql([]);
+  await createSqlProblemStore(sql, async () => {}).save(state);
+
+  const plan = sql.calls.find((call) => call.query.startsWith('INSERT INTO resolution_plans'));
+  const link = sql.calls.find((call) => call.query.startsWith('INSERT INTO hypothesis_evidence'));
+  const hypothesis = sql.calls.find((call) => call.query.startsWith('INSERT INTO hypotheses'));
+  assert.equal(plan.params[4], 'Timeout rate stays under 1% for 30 minutes');
+  assert.equal(plan.params[5], 'Passed');
+  assert.deepEqual(link.params.slice(1), ['HYP-0001', 'EV-0001', 'supporting']);
+  assert.equal(hypothesis.params[3], 'Proposed');
+  assert.equal(state.status, 'Investigation');
 });
 
 test('a missing problem reads as empty', async () => {

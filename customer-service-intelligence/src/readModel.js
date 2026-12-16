@@ -3,7 +3,11 @@ import { permissionDenied } from './jiraClient.js';
 import {
   linkTicket,
   openProblem,
+  proposeHypothesis,
+  proposeSolution,
   recordDiagnostic,
+  recordEvidence,
+  recordValidation,
   submitReview,
   toResolution,
 } from './investigationState.js';
@@ -41,6 +45,10 @@ export function createReadHandlers({
     linkProblemTicket: (request) => changeProblem(request, 'link', { problemStore }),
     recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore }),
     recordProblemReview: (request) => changeProblem(request, 'review', { problemStore }),
+    recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore }),
+    proposeProblemHypothesis: (request) => changeProblem(request, 'hypothesis', { problemStore }),
+    proposeProblemSolution: (request) => changeProblem(request, 'solution', { problemStore }),
+    recordProblemValidation: (request) => changeProblem(request, 'validation', { problemStore }),
     getCustomer360: ({ payload } = {}) =>
       read(
         `/v1/customers/${encodeURIComponent(payload?.customerId || 'acme')}`,
@@ -250,14 +258,31 @@ async function changeProblem(request, kind, { problemStore }) {
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
-  const ticketKey = request.payload.ticketKey;
-  const next =
-    kind === 'link'
-      ? linkTicket(existing, requiredTicket(ticketKey))
-      : kind === 'diagnostic'
-        ? recordDiagnostic(existing)
-        : submitReview(existing);
+  const payload = request.payload;
+  const next = transition(kind, existing, payload);
   return toResolution(await problemStore.save(next));
+}
+
+function transition(kind, existing, payload) {
+  if (kind === 'link') {
+    return linkTicket(existing, requiredTicket(payload.ticketKey));
+  }
+  if (kind === 'diagnostic') {
+    return recordDiagnostic(existing);
+  }
+  if (kind === 'evidence') {
+    return recordEvidence(existing, payload);
+  }
+  if (kind === 'hypothesis') {
+    return proposeHypothesis(existing, payload);
+  }
+  if (kind === 'solution') {
+    return proposeSolution(existing, payload);
+  }
+  if (kind === 'validation') {
+    return recordValidation(existing, payload);
+  }
+  return submitReview(existing);
 }
 
 function requiredTicket(ticketKey) {

@@ -438,6 +438,69 @@ test('an installed problem survives another read with its tickets and task depen
   assert.deepEqual(loaded.problem.tasks, reviewed.problem.tasks);
 });
 
+test('a failed solution keeps the hypothesis unconfirmed and resumes the investigation', async () => {
+  const problemStore = createMemoryProblemStore();
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore,
+  });
+  const context = { installation: installed };
+  const problemId = 'PRB-7';
+
+  await handlers.openProblem({ context, payload: { problemId, summary: 'Timeouts' } });
+  await handlers.recordProblemEvidence({
+    context,
+    payload: { problemId, evidenceType: 'bug', sourceObjectId: 'BUG-1', summary: 'Pool change' },
+  });
+  await handlers.recordProblemEvidence({
+    context,
+    payload: { problemId, evidenceType: 'incident', sourceObjectId: 'INC-4', summary: 'Timeout incident' },
+  });
+  await handlers.proposeProblemHypothesis({
+    context,
+    payload: {
+      problemId,
+      title: 'Pool exhaustion',
+      supportingEvidenceIds: ['EV-0001'],
+      contradictingEvidenceIds: ['EV-0002'],
+    },
+  });
+  await assert.rejects(
+    () =>
+      handlers.proposeProblemSolution({
+        context,
+        payload: { problemId, hypothesisId: 'HYP-0001', summary: 'Restore the limit' },
+      }),
+    /validation criteria is required/,
+  );
+  await handlers.proposeProblemSolution({
+    context,
+    payload: {
+      problemId,
+      hypothesisId: 'HYP-0001',
+      summary: 'Restore the limit',
+      validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+    },
+  });
+  const failed = await handlers.recordProblemValidation({
+    context,
+    payload: { problemId, planId: 'PLN-0001', result: 'Failed' },
+  });
+  const loaded = await handlers.getProblemResolution({ context, payload: { problemId } });
+
+  assert.equal(loaded.problem.status, 'Investigation');
+  assert.equal(loaded.problem.hypotheses[0].status, 'Under Investigation');
+  assert.equal(loaded.problem.plans[0].validationStatus, 'Failed');
+  assert.deepEqual(
+    loaded.problem.evidence.map((item) => item.evidenceType),
+    ['bug', 'incident'],
+  );
+  assert.equal(failed.problem.hypotheses[0].status, 'Under Investigation');
+});
+
 test('an uninstalled site does not write a problem', async () => {
   let writes = 0;
   const handlers = createReadHandlers({

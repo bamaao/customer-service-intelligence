@@ -97,9 +97,12 @@ const HypothesisCard = ({ hypotheses }) => {
             <Stack space="space.100">
               <Inline spread="space-between" alignBlock="center">
                 <Text weight="bold">{text(hypothesis.title)}</Text>
-                {hypothesis.likelihood ? (
-                  <Lozenge appearance="warning">{text(hypothesis.likelihood)}</Lozenge>
-                ) : null}
+                <Inline space="space.100" alignBlock="center">
+                  {hypothesis.status ? <Lozenge appearance="inprogress">{text(hypothesis.status)}</Lozenge> : null}
+                  {hypothesis.likelihood ? (
+                    <Lozenge appearance="warning">{text(hypothesis.likelihood)}</Lozenge>
+                  ) : null}
+                </Inline>
               </Inline>
               <EvidenceLine label="problem.supporting" value={hypothesis.supporting} />
               {hypothesis.contradicting ? (
@@ -121,6 +124,15 @@ export const ProblemResolution = ({ problemId }) => {
   const [reloadKey, setReloadKey] = useState(0);
   const [notices, setNotices] = useState([]);
   const [ticketKey, setTicketKey] = useState('');
+  const [evidenceKind, setEvidenceKind] = useState('bug');
+  const [evidenceKey, setEvidenceKey] = useState('');
+  const [evidenceSummary, setEvidenceSummary] = useState('');
+  const [hypothesisTitle, setHypothesisTitle] = useState('');
+  const [supportingId, setSupportingId] = useState('');
+  const [contradictingId, setContradictingId] = useState('');
+  const [solutionSummary, setSolutionSummary] = useState('');
+  const [validationCriteria, setValidationCriteria] = useState('');
+  const [actionError, setActionError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -172,6 +184,18 @@ export const ProblemResolution = ({ problemId }) => {
 
   const persisted = data.source?.kind === 'sql';
   const reload = () => setReloadKey((value) => value + 1);
+  const run = (name, payload) => {
+    setActionError('');
+    return invoke(name, payload)
+      .then(() => {
+        reload();
+        return true;
+      })
+      .catch((caught) => {
+        setActionError(caught instanceof Error ? caught.message : text('problem.actionFailed'));
+        return false;
+      });
+  };
 
   if (!data.found) {
     return (
@@ -266,12 +290,67 @@ export const ProblemResolution = ({ problemId }) => {
         </Stack>
       </Box>
 
+      {problem.evidence?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.evidenceSources')}
+          </Heading>
+          <List type="unordered">
+            {problem.evidence.map((item) => (
+              <ListItem key={item.id}>
+                <Text>
+                  {text('problem.evidenceItem', {
+                    id: item.id,
+                    kind: text(`problem.evidenceKind.${item.evidenceType}`),
+                    source: item.sourceObjectId,
+                    summary: text(item.summary),
+                  })}
+                </Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
       {problem.hypotheses?.length ? (
         <Stack space="space.150">
           <Heading size="small" as="h2">
             {text('problem.hypotheses')}
           </Heading>
           <HypothesisCard hypotheses={problem.hypotheses} />
+        </Stack>
+      ) : null}
+
+      {problem.plans?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.solutions')}
+          </Heading>
+          {problem.plans.map((plan) => (
+            <Box key={plan.id} padding="space.200" xcss={cardStyles}>
+              <Stack space="space.100">
+                <Inline spread="space-between" alignBlock="center">
+                  <Text weight="semibold">{text(plan.summary)}</Text>
+                  <Lozenge appearance={plan.validationStatus === 'Failed' ? 'removed' : 'inprogress'}>
+                    {text(plan.validationStatus)}
+                  </Lozenge>
+                </Inline>
+                <Text>
+                  {text('problem.validationCriteria', { criteria: text(plan.validationCriteria) })}
+                </Text>
+                {persisted ? (
+                  <Inline space="space.100">
+                    <Button appearance="primary" onClick={() => run('recordProblemValidation', { problemId, planId: plan.id, result: 'Passed' })}>
+                      {text('problem.validationPassed')}
+                    </Button>
+                    <Button appearance="warning" onClick={() => run('recordProblemValidation', { problemId, planId: plan.id, result: 'Failed' })}>
+                      {text('problem.validationFailed')}
+                    </Button>
+                  </Inline>
+                ) : null}
+              </Stack>
+            </Box>
+          ))}
         </Stack>
       ) : null}
 
@@ -306,6 +385,134 @@ export const ProblemResolution = ({ problemId }) => {
               </ListItem>
             ))}
           </List>
+        ) : null}
+        {persisted ? (
+          <Stack space="space.100">
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              {['bug', 'incident', 'pull_request'].map((kind) => (
+                <Button
+                  key={kind}
+                  appearance={evidenceKind === kind ? 'primary' : 'subtle'}
+                  onClick={() => setEvidenceKind(kind)}
+                >
+                  {text(`problem.evidenceKind.${kind}`)}
+                </Button>
+              ))}
+            </Inline>
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Textfield
+                value={evidenceKey}
+                placeholder={text('problem.sourceObject')}
+                onChange={(event) => setEvidenceKey(event.target.value)}
+              />
+              <Textfield
+                value={evidenceSummary}
+                placeholder={text('problem.evidenceSummary')}
+                onChange={(event) => setEvidenceSummary(event.target.value)}
+              />
+              <Button
+                appearance="default"
+                onClick={() => {
+                  const sourceObjectId = evidenceKey.trim();
+                  const summary = evidenceSummary.trim();
+                  if (!sourceObjectId || !summary) {
+                    setActionError(text('problem.evidenceRequired'));
+                    return;
+                  }
+                  run('recordProblemEvidence', { problemId, evidenceType: evidenceKind, sourceObjectId, summary }).then((saved) => {
+                    if (!saved) {
+                      return;
+                    }
+                    setEvidenceKey('');
+                    setEvidenceSummary('');
+                  });
+                }}
+              >
+                {text('problem.recordEvidence')}
+              </Button>
+            </Inline>
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Textfield
+                value={hypothesisTitle}
+                placeholder={text('problem.hypothesisTitle')}
+                onChange={(event) => setHypothesisTitle(event.target.value)}
+              />
+              <Textfield
+                value={supportingId}
+                placeholder={text('problem.supportingId')}
+                onChange={(event) => setSupportingId(event.target.value)}
+              />
+              <Textfield
+                value={contradictingId}
+                placeholder={text('problem.contradictingId')}
+                onChange={(event) => setContradictingId(event.target.value)}
+              />
+              <Button
+                appearance="default"
+                onClick={() => {
+                  const title = hypothesisTitle.trim();
+                  const supportingEvidenceIds = supportingId.trim() ? [supportingId.trim()] : [];
+                  if (!title || supportingEvidenceIds.length === 0) {
+                    setActionError(text('problem.hypothesisRequired'));
+                    return;
+                  }
+                  run('proposeProblemHypothesis', {
+                    problemId,
+                    title,
+                    supportingEvidenceIds,
+                    contradictingEvidenceIds: contradictingId.trim() ? [contradictingId.trim()] : [],
+                  }).then((saved) => {
+                    if (!saved) {
+                      return;
+                    }
+                    setHypothesisTitle('');
+                    setSupportingId('');
+                    setContradictingId('');
+                  });
+                }}
+              >
+                {text('problem.proposeHypothesis')}
+              </Button>
+            </Inline>
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Textfield
+                value={solutionSummary}
+                placeholder={text('problem.solutionSummary')}
+                onChange={(event) => setSolutionSummary(event.target.value)}
+              />
+              <Textfield
+                value={validationCriteria}
+                placeholder={text('problem.criteriaPlaceholder')}
+                onChange={(event) => setValidationCriteria(event.target.value)}
+              />
+              <Button
+                appearance="default"
+                onClick={() => {
+                  const summary = solutionSummary.trim();
+                  const criteria = validationCriteria.trim();
+                  const hypothesisId = problem.hypotheses?.at(-1)?.id;
+                  if (!summary || !criteria || !hypothesisId) {
+                    setActionError(text('problem.criteriaRequired'));
+                    return;
+                  }
+                  run('proposeProblemSolution', { problemId, hypothesisId, summary, validationCriteria: criteria }).then((saved) => {
+                    if (!saved) {
+                      return;
+                    }
+                    setSolutionSummary('');
+                    setValidationCriteria('');
+                  });
+                }}
+              >
+                {text('problem.proposeSolution')}
+              </Button>
+            </Inline>
+            {actionError ? (
+              <SectionMessage appearance="error" title={text('problem.actionFailed')}>
+                <Text>{actionError}</Text>
+              </SectionMessage>
+            ) : null}
+          </Stack>
         ) : null}
         {persisted ? (
           <Inline space="space.100" alignBlock="center" shouldWrap>

@@ -15,7 +15,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       if (problem.rows.length === 0) {
         return null;
       }
-      const [tickets, steps, evidence, hypotheses, tasks, audit] = await Promise.all([
+      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans] = await Promise.all([
         query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
         query(
           sql,
@@ -40,6 +40,16 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         query(
           sql,
           'SELECT audit_id, action, task_id, summary FROM investigation_audits WHERE problem_id = ? ORDER BY audit_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT hypothesis_id, evidence_id, role FROM hypothesis_evidence WHERE problem_id = ? ORDER BY evidence_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT plan_id, hypothesis_id, summary, validation_criteria, validation_status FROM resolution_plans WHERE problem_id = ? ORDER BY plan_id',
           problemId,
         ),
       ]);
@@ -67,8 +77,17 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           title: item.title,
           status: item.status,
           ...(item.likelihood ? { likelihood: item.likelihood } : {}),
+          supportingEvidenceIds: linkedIds(links.rows, item.hypothesis_id, 'supporting'),
+          contradictingEvidenceIds: linkedIds(links.rows, item.hypothesis_id, 'contradicting'),
           supporting: item.supporting,
           ...(item.contradicting ? { contradicting: item.contradicting } : {}),
+        })),
+        plans: plans.rows.map((item) => ({
+          id: item.plan_id,
+          hypothesisId: item.hypothesis_id,
+          summary: item.summary,
+          validationCriteria: item.validation_criteria,
+          validationStatus: item.validation_status,
         })),
         tasks: tasks.rows.map((item) => ({
           id: item.task_id,
@@ -93,6 +112,8 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM problem_tickets WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM investigation_steps WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM evidence WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM hypothesis_evidence WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM resolution_plans WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM hypotheses WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM tasks WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM investigation_audits WHERE problem_id = ?', problemId);
@@ -148,6 +169,38 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.supporting,
           item.contradicting ?? null,
         );
+        for (const evidenceId of item.supportingEvidenceIds || []) {
+          await query(
+            sql,
+            'INSERT INTO hypothesis_evidence (problem_id, hypothesis_id, evidence_id, role) VALUES (?, ?, ?, ?)',
+            problemId,
+            item.id,
+            evidenceId,
+            'supporting',
+          );
+        }
+        for (const evidenceId of item.contradictingEvidenceIds || []) {
+          await query(
+            sql,
+            'INSERT INTO hypothesis_evidence (problem_id, hypothesis_id, evidence_id, role) VALUES (?, ?, ?, ?)',
+            problemId,
+            item.id,
+            evidenceId,
+            'contradicting',
+          );
+        }
+      }
+      for (const plan of state.plans || []) {
+        await query(
+          sql,
+          'INSERT INTO resolution_plans (problem_id, plan_id, hypothesis_id, summary, validation_criteria, validation_status) VALUES (?, ?, ?, ?, ?, ?)',
+          problemId,
+          plan.id,
+          plan.hypothesisId,
+          plan.summary,
+          plan.validationCriteria,
+          plan.validationStatus,
+        );
       }
       for (const item of state.tasks) {
         await query(
@@ -181,6 +234,10 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
 function ensureSchema() {
   schemaReady ??= applyMigrations();
   return schemaReady;
+}
+
+function linkedIds(rows, hypothesisId, role) {
+  return rows.filter((item) => item.hypothesis_id === hypothesisId && item.role === role).map((item) => item.evidence_id);
 }
 
 function query(sql, statement, ...params) {

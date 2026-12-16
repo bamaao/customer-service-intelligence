@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 5.0.0，服务 key 是 `csi`。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 5.1.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -69,9 +69,11 @@ Problem、Investigation、Evidence 和任务依赖记在 Forge SQL。容器没�
 
 表由 `migrationRunner` 创建，并在第一次读写前再跑一遍，不等待每小时的定时触发。development 已部署 5.0.0，主版本升级来自新增 `sql` 模块。`npm test` 38 项通过。
 
-### 7. Phase 3：根因与方案
+### 7. Phase 3：根因与方案（已完成）
 
-假设保留支持证据和反向证据。方案必须带验证标准。验证失败回到调查，而不是直接关闭。Incident、Bug、PR 只作为证据来源，不自动当成根因。
+假设保存支持证据和反向证据的编号，状态只到 `Proposed` 或 `Under Investigation`。方案必须带验证标准，缺了标准不会写入。验证失败把问题状态留在 `Investigation`，解决验证步骤回到待开始。验证通过也不关闭问题，也不把假设写成已确认。Incident、Bug、PR 只新增证据；重复记录同一来源不会变成根因。
+
+这些记录继续写在 Forge SQL，下一次读取能恢复证据、假设和方案。development 已部署 5.1.0。`npm test` 41 项通过。
 
 ### 8. Phase 4：受控动作与知识回写
 
