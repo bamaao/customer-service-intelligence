@@ -1,0 +1,188 @@
+import { sql as forgeSql } from '@forge/sql';
+import { applyMigrations } from './migration.js';
+
+let schemaReady;
+
+export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
+  return {
+    async read(problemId) {
+      await ensure();
+      const problem = await query(
+        sql,
+        'SELECT problem_id, summary, status FROM problems WHERE problem_id = ?',
+        problemId,
+      );
+      if (problem.rows.length === 0) {
+        return null;
+      }
+      const [tickets, steps, evidence, hypotheses, tasks, audit] = await Promise.all([
+        query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
+        query(
+          sql,
+          'SELECT position, name, status, detail FROM investigation_steps WHERE problem_id = ? ORDER BY position',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT evidence_id, evidence_type, source_system, source_object_id, summary, validation_status FROM evidence WHERE problem_id = ? ORDER BY evidence_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT hypothesis_id, title, status, likelihood, supporting, contradicting FROM hypotheses WHERE problem_id = ? ORDER BY hypothesis_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT task_id, task_type, title, status, idempotency_key, depends_on_task_id FROM tasks WHERE problem_id = ? ORDER BY task_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT audit_id, action, task_id, summary FROM investigation_audits WHERE problem_id = ? ORDER BY audit_id',
+          problemId,
+        ),
+      ]);
+      const row = problem.rows[0];
+      return {
+        id: row.problem_id,
+        summary: row.summary,
+        status: row.status,
+        tickets: tickets.rows.map((item) => item.ticket_key),
+        steps: steps.rows.map((item) => ({
+          name: item.name,
+          status: item.status,
+          ...(item.detail ? { detail: item.detail } : {}),
+        })),
+        evidence: evidence.rows.map((item) => ({
+          id: item.evidence_id,
+          evidenceType: item.evidence_type,
+          sourceSystem: item.source_system,
+          sourceObjectId: item.source_object_id,
+          summary: item.summary,
+          validationStatus: item.validation_status,
+        })),
+        hypotheses: hypotheses.rows.map((item) => ({
+          id: item.hypothesis_id,
+          title: item.title,
+          status: item.status,
+          ...(item.likelihood ? { likelihood: item.likelihood } : {}),
+          supporting: item.supporting,
+          ...(item.contradicting ? { contradicting: item.contradicting } : {}),
+        })),
+        tasks: tasks.rows.map((item) => ({
+          id: item.task_id,
+          taskType: item.task_type,
+          title: item.title,
+          status: item.status,
+          idempotencyKey: item.idempotency_key,
+          dependsOnTaskId: item.depends_on_task_id,
+        })),
+        audit: audit.rows.map((item) => ({
+          id: item.audit_id,
+          action: item.action,
+          taskId: item.task_id,
+          summary: item.summary,
+        })),
+        recommendedActions: [],
+      };
+    },
+    async save(state) {
+      await ensure();
+      const problemId = state.id;
+      await query(sql, 'DELETE FROM problem_tickets WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM investigation_steps WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM evidence WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM hypotheses WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM tasks WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM investigation_audits WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
+      await query(
+        sql,
+        'INSERT INTO problems (problem_id, summary, status) VALUES (?, ?, ?)',
+        problemId,
+        state.summary,
+        state.status,
+      );
+      for (const ticketKey of state.tickets) {
+        await query(
+          sql,
+          'INSERT INTO problem_tickets (problem_id, ticket_key) VALUES (?, ?)',
+          problemId,
+          ticketKey,
+        );
+      }
+      for (const [position, step] of state.steps.entries()) {
+        await query(
+          sql,
+          'INSERT INTO investigation_steps (problem_id, position, name, status, detail) VALUES (?, ?, ?, ?, ?)',
+          problemId,
+          position,
+          step.name,
+          step.status,
+          step.detail ?? null,
+        );
+      }
+      for (const item of state.evidence) {
+        await query(
+          sql,
+          'INSERT INTO evidence (problem_id, evidence_id, evidence_type, source_system, source_object_id, summary, validation_status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.evidenceType,
+          item.sourceSystem,
+          item.sourceObjectId,
+          item.summary,
+          item.validationStatus,
+        );
+      }
+      for (const item of state.hypotheses) {
+        await query(
+          sql,
+          'INSERT INTO hypotheses (problem_id, hypothesis_id, title, status, likelihood, supporting, contradicting) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.title,
+          item.status,
+          item.likelihood ?? null,
+          item.supporting,
+          item.contradicting ?? null,
+        );
+      }
+      for (const item of state.tasks) {
+        await query(
+          sql,
+          'INSERT INTO tasks (problem_id, task_id, task_type, title, status, idempotency_key, depends_on_task_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.taskType,
+          item.title,
+          item.status,
+          item.idempotencyKey,
+          item.dependsOnTaskId,
+        );
+      }
+      for (const item of state.audit) {
+        await query(
+          sql,
+          'INSERT INTO investigation_audits (problem_id, audit_id, action, task_id, summary) VALUES (?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.action,
+          item.taskId,
+          item.summary,
+        );
+      }
+      return state;
+    },
+  };
+}
+
+function ensureSchema() {
+  schemaReady ??= applyMigrations();
+  return schemaReady;
+}
+
+function query(sql, statement, ...params) {
+  return sql.prepare(statement).bindParams(...params).execute();
+}

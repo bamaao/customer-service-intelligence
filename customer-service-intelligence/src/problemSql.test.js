@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { createSqlProblemStore } from './problemSql.js';
+import { recordDiagnostic } from './investigationState.js';
+
+function scriptedSql(responses) {
+  const calls = [];
+  return {
+    calls,
+    prepare(query) {
+      return {
+        bindParams(...params) {
+          return {
+            execute: async () => {
+              calls.push({ query, params });
+              const next = responses.shift();
+              if (!next) {
+                return { rows: [] };
+              }
+              return next;
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+test('a saved investigation reloads tickets, evidence, and task dependency', async () => {
+  const stored = [];
+  const sql = scriptedSql([]);
+  const store = createSqlProblemStore(sql, async () => {});
+  const state = recordDiagnostic({
+    id: 'PRB-7',
+    summary: 'Timeouts',
+    status: 'Investigation',
+    tickets: ['SD-2', 'SD-1'],
+    steps: [{ name: 'Problem Understanding', status: 'In Progress', detail: 'Opened' }],
+    hypotheses: [
+      {
+        id: 'A',
+        title: 'Pool exhaustion',
+        status: 'Under Investigation',
+        supporting: 'A recent change.',
+        contradicting: 'No metric yet.',
+      },
+    ],
+    evidence: [
+      {
+        id: 'EV-1',
+        evidenceType: 'similar_tickets',
+        sourceSystem: 'jsm',
+        sourceObjectId: 'SD-2',
+        summary: 'Earlier timeout',
+        validationStatus: 'observed',
+      },
+    ],
+    tasks: [],
+    audit: [],
+    recommendedActions: [],
+  });
+
+  await store.save(state);
+  const inserted = sql.calls.filter((call) => call.query.startsWith('INSERT INTO tasks'));
+  assert.equal(inserted[0].params[6], null);
+  assert.equal(sql.calls.some((call) => call.query.startsWith('INSERT INTO problem_tickets') && call.params[1] === 'SD-2'), true);
+
+  stored.push(state);
+  const reader = scriptedSql([
+    { rows: [{ problem_id: 'PRB-7', summary: 'Timeouts', status: 'Investigation' }] },
+    { rows: [{ ticket_key: 'SD-1' }, { ticket_key: 'SD-2' }] },
+    { rows: [{ position: 0, name: 'Problem Understanding', status: 'In Progress', detail: 'Opened' }] },
+    {
+      rows: [
+        {
+          evidence_id: 'EV-1',
+          evidence_type: 'similar_tickets',
+          source_system: 'jsm',
+          source_object_id: 'SD-2',
+          summary: 'Earlier timeout',
+          validation_status: 'observed',
+        },
+      ],
+    },
+    {
+      rows: [
+        {
+          hypothesis_id: 'A',
+          title: 'Pool exhaustion',
+          status: 'Under Investigation',
+          likelihood: null,
+          supporting: 'A recent change.',
+          contradicting: 'No metric yet.',
+        },
+      ],
+    },
+    {
+      rows: [
+        {
+          task_id: 'TSK-1',
+          task_type: 'diagnostic',
+          title: 'Record diagnostic task',
+          status: 'Recorded',
+          idempotency_key: 'PRB-7:diagnostic:1',
+          depends_on_task_id: null,
+        },
+      ],
+    },
+    {
+      rows: [
+        {
+          audit_id: 'AUD-1',
+          action: 'diagnostic_task_recorded',
+          task_id: 'TSK-1',
+          summary: 'Recorded a diagnostic task. Hypotheses stay unconfirmed.',
+        },
+      ],
+    },
+  ]);
+  const loaded = await createSqlProblemStore(reader, async () => {}).read('PRB-7');
+  assert.deepEqual(loaded.tickets, ['SD-1', 'SD-2']);
+  assert.equal(loaded.hypotheses[0].status, 'Under Investigation');
+  assert.equal(loaded.tasks[0].dependsOnTaskId, null);
+  assert.equal(loaded.evidence[0].sourceObjectId, 'SD-2');
+});
+
+test('a missing problem reads as empty', async () => {
+  const sql = scriptedSql([{ rows: [] }]);
+  const loaded = await createSqlProblemStore(sql, async () => {}).read('PRB-missing');
+  assert.equal(loaded, null);
+});

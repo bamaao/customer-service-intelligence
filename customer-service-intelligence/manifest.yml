@@ -25,9 +25,18 @@ modules:
       route: csi
       title:
         i18n: page.title
+  sql:
+    - key: csi-sql
+      engine: mysql
+  scheduledTrigger:
+    - key: sql-migration
+      function: sqlMigration
+      interval: hour
   function:
     - key: resolver
       handler: index.handler
+    - key: sqlMigration
+      handler: migration.runMigration
 resources:
   - key: main
     path: src/frontend/index.jsx

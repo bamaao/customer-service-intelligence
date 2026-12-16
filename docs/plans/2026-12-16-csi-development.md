@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 4.0.0，服务 key 是 `csi`。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 5.0.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -61,9 +61,13 @@ Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。
 
 演示站点是 `one-atlas-jjmz.atlassian.net`。development 4.0.0 已安装到该站点的 Jira 和 Confluence。已安装时，resolver 用 `asUser()` 读取当前用户能看到的 JSM 队列：未关闭、高优先级、未分配，以及 `"Time to resolution" = breached()` 能查到的 SLA 风险。SLA 字段不存在时不显示这个数字。工单页读取该工单、相似工单和 Confluence 页面；相似结果和页面只作为证据，不写成结论。权限不够时返回 `permission_denied`，不用样例分析顶替。没有安装，或某个读取被显式拒绝时，工作台和工单仍返回标明 `sample` 的样例，并带 `read_workspace` 或 `read_ticket` 审计。JSM 工单面板是 UI Kit 的 `jira:issuePanel`。Confluence 全局页只为了把应用安装到 Confluence，以便检索页面。`npm test` 32 项通过。
 
-### 6. Phase 2：问题解决引擎
+### 6. Phase 2：问题解决引擎（已完成）
 
-Problem、Investigation、Evidence 和任务依赖持久化到 Forge SQL。调查可中断后恢复。多个工单可以关联到同一个 Problem。页面上的 PRE 改读这份状态。
+Problem、Investigation、Evidence 和任务依赖记在 Forge SQL。容器没有 Forge SQL 的接口，所以读写都在 Node resolver 里；容器继续无状态。已安装时，问题解决页读 SQL。没有记录时返回 `found: false`，不拿样例 PRB-00128 顶替。未安装时仍返回标明 `sample` 的样例，并且不写入。
+
+打开调查、关联工单、记录诊断和提交审核都会写回同一条 Problem。关联工单是幂等的，不重置步骤，也不把假设写成已确认。诊断和审核只追加任务；后一个任务的 `dependsOnTaskId` 指向前一个任务。下一次读取从 SQL 恢复这些任务和工单。Jira 安装和 Confluence 安装各自有一份 SQL，问题解决以 Jira 应用里的记录为准。
+
+表由 `migrationRunner` 创建，并在第一次读写前再跑一遍，不等待每小时的定时触发。development 已部署 5.0.0，主版本升级来自新增 `sql` 模块。`npm test` 38 项通过。
 
 ### 7. Phase 3：根因与方案
 

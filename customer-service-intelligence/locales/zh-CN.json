@@ -90,6 +90,13 @@
     "recommendSolution": "推荐解决方案"
   },
   "problem": {
+    "open": "开始调查",
+    "openBody": "{id} 还没有保存。开始之后，调查会记在 Forge SQL 里。",
+    "tasks": "任务",
+    "taskReady": "{id}：{title}",
+    "taskDepends": "{id}：{title}。依赖 {dependsOn}。",
+    "ticketKey": "工单编号",
+    "linkTicket": "关联工单",
     "couldNotLoad": "问题解决过程加载失败",
     "unavailable": "问题解决过程暂时无法加载",
     "loading": "正在加载问题解决过程",
@@ -245,5 +252,9 @@
   "Authentication Failure Guide": "认证失败指南",
   "Published": "已发布",
   "Pending compilation": "待编译",
-  "Investigation": "调查中"
+  "Investigation": "调查中",
+  "Record diagnostic task": "记录诊断任务",
+  "Submit for human review": "提交人工审核",
+  "Recorded": "已记录",
+  "Investigation opened and can be resumed from storage.": "调查已开始，中断后可以从已保存的状态继续。"
 }

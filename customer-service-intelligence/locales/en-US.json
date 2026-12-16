@@ -90,6 +90,13 @@
     "recommendSolution": "Recommend a solution"
   },
   "problem": {
+    "open": "Open investigation",
+    "openBody": "{id} is not stored yet. Opening it keeps the investigation in Forge SQL.",
+    "tasks": "Tasks",
+    "taskReady": "{id}: {title}",
+    "taskDepends": "{id}: {title}. Depends on {dependsOn}.",
+    "ticketKey": "Ticket key",
+    "linkTicket": "Link ticket",
     "couldNotLoad": "Could not load problem resolution",
     "unavailable": "Problem resolution is unavailable",
     "loading": "Loading problem resolution",

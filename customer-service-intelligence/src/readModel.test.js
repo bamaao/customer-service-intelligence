@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { invokeService } from '@forge/api';
 import * as sampleData from './sampleData.js';
 import { handler } from './index.js';
+import { createMemoryProblemStore } from './investigationState.js';
 import { SERVICE_KEY, createReadHandlers } from './readModel.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -108,14 +109,14 @@ test('missing container returns the same sample read model', async () => {
       .status,
     'Hypothesis under review',
   );
-  assert.deepEqual(
-    await handlers.getProblemResolution({ payload: { problemId: 'PRB-00128' } }),
-    sampleData.getProblemResolution('PRB-00128'),
-  );
-  assert.deepEqual(
-    await handlers.getProblemResolution({ payload: { problemId: 'PRB-9999' } }),
-    sampleData.getProblemResolution('PRB-9999'),
-  );
+  assert.deepEqual(await handlers.getProblemResolution({ payload: { problemId: 'PRB-00128' } }), {
+    ...sampleData.getProblemResolution('PRB-00128'),
+    source: { kind: 'sample', reason: 'jsm_not_connected' },
+  });
+  assert.deepEqual(await handlers.getProblemResolution({ payload: { problemId: 'PRB-9999' } }), {
+    ...sampleData.getProblemResolution('PRB-9999'),
+    source: { kind: 'sample', reason: 'jsm_not_connected' },
+  });
   assert.deepEqual(
     await handlers.getCustomer360({ payload: { customerId: 'missing' } }),
     sampleData.getCustomer360('missing'),
@@ -160,7 +161,10 @@ test('resolver entry returns the sample when the container is absent', async () 
     context: {},
   });
 
-  assert.deepEqual(result, sampleData.getProblemResolution('PRB-00128'));
+  assert.deepEqual(result, {
+    ...sampleData.getProblemResolution('PRB-00128'),
+    source: { kind: 'sample', reason: 'jsm_not_connected' },
+  });
   assert.equal(result.problem.hypotheses[0].likelihood, 'More likely');
   assert.equal(result.problem.hypotheses[0].status, undefined);
 });
@@ -404,6 +408,60 @@ test('a forbidden ticket is not replaced by the sample analysis', async () => {
   assert.equal(result.ticket, undefined);
 });
 
+test('an installed problem survives another read with its tickets and task dependency', async () => {
+  const problemStore = createMemoryProblemStore();
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore,
+  });
+  const context = { installation: installed };
+
+  await handlers.openProblem({
+    context,
+    payload: { problemId: 'PRB-7', summary: 'Timeouts', ticketKey: 'SD-1' },
+  });
+  await handlers.linkProblemTicket({
+    context,
+    payload: { problemId: 'PRB-7', ticketKey: 'SD-2' },
+  });
+  await handlers.recordProblemDiagnostic({ context, payload: { problemId: 'PRB-7' } });
+  const reviewed = await handlers.recordProblemReview({ context, payload: { problemId: 'PRB-7' } });
+  const loaded = await handlers.getProblemResolution({ context, payload: { problemId: 'PRB-7' } });
+
+  assert.equal(loaded.source.kind, 'sql');
+  assert.deepEqual(loaded.problem.tickets, ['SD-1', 'SD-2']);
+  assert.equal(loaded.problem.hypotheses.length, 0);
+  assert.equal(loaded.problem.tasks[1].dependsOnTaskId, 'TSK-0001');
+  assert.deepEqual(loaded.problem.tasks, reviewed.problem.tasks);
+});
+
+test('an uninstalled site does not write a problem', async () => {
+  let writes = 0;
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore: {
+      async read() {
+        writes += 1;
+        return null;
+      },
+      async save() {
+        writes += 1;
+        return null;
+      },
+    },
+  });
+
+  const result = await handlers.openProblem({ payload: { problemId: 'PRB-7', ticketKey: 'SD-1' } });
+  assert.equal(result.reason, 'jsm_not_connected');
+  assert.equal(writes, 0);
+});
+
 test('workspace page labels sample figures', async () => {
   const source = await readFile(path.join(root, 'frontend', 'ServiceWorkspace.jsx'), 'utf8');
   assert.match(source, /source\?\.kind === 'sample'/);
@@ -430,4 +488,6 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /read:jira-work/);
   assert.match(manifest, /search:confluence/);
   assert.match(manifest, /confluence:globalPage:/);
+  assert.match(manifest, /sql:/);
+  assert.match(manifest, /engine: mysql/);
 });

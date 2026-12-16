@@ -6,6 +6,7 @@ import {
   Heading,
   Inline,
   List,
+  Textfield,
   ListItem,
   Lozenge,
   Pressable,
@@ -119,6 +120,7 @@ export const ProblemResolution = ({ problemId }) => {
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [notices, setNotices] = useState([]);
+  const [ticketKey, setTicketKey] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -168,18 +170,33 @@ export const ProblemResolution = ({ problemId }) => {
     return <Spinner size="large" label={text('problem.loading')} />;
   }
 
+  const persisted = data.source?.kind === 'sql';
+  const reload = () => setReloadKey((value) => value + 1);
+
   if (!data.found) {
     return (
       <SectionMessage
         appearance="warning"
         title={text('problem.notFound')}
         actions={
-          <SectionMessageAction onClick={() => navigate('/problem-resolution/PRB-00128')}>
-            {text('common.viewRecord', { id: 'PRB-00128' })}
-          </SectionMessageAction>
+          persisted ? (
+            <SectionMessageAction
+              onClick={() => invoke('openProblem', { problemId: data.problemId || problemId }).then(reload)}
+            >
+              {text('problem.open')}
+            </SectionMessageAction>
+          ) : (
+            <SectionMessageAction onClick={() => navigate('/problem-resolution/PRB-00128')}>
+              {text('common.viewRecord', { id: 'PRB-00128' })}
+            </SectionMessageAction>
+          )
         }
       >
-        <Text>{text('common.notFound', { id: data.problemId || problemId })}</Text>
+        <Text>
+          {persisted
+            ? text('problem.openBody', { id: data.problemId || problemId })
+            : text('common.notFound', { id: data.problemId || problemId })}
+        </Text>
       </SectionMessage>
     );
   }
@@ -249,32 +266,78 @@ export const ProblemResolution = ({ problemId }) => {
         </Stack>
       </Box>
 
-      <Stack space="space.150">
-        <Heading size="small" as="h2">
-          {text('problem.hypotheses')}
-        </Heading>
-        <HypothesisCard hypotheses={problem.hypotheses} />
-      </Stack>
+      {problem.hypotheses?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.hypotheses')}
+          </Heading>
+          <HypothesisCard hypotheses={problem.hypotheses} />
+        </Stack>
+      ) : null}
+
+      {problem.tasks?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.tasks')}
+          </Heading>
+          <List type="unordered">
+            {problem.tasks.map((task) => (
+              <ListItem key={task.id}>
+                <Text>
+                  {task.dependsOnTaskId
+                    ? text('problem.taskDepends', { id: task.id, dependsOn: task.dependsOnTaskId, title: text(task.title) })
+                    : text('problem.taskReady', { id: task.id, title: text(task.title) })}
+                </Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
 
       <Stack space="space.150">
         <Heading size="small" as="h2">
           {text('problem.actions')}
         </Heading>
-        <List type="unordered">
-          {problem.recommendedActions.map((action) => (
-            <ListItem key={action}>
-              <Text weight="semibold">{text(action)}</Text>
-            </ListItem>
-          ))}
-        </List>
+        {problem.recommendedActions?.length ? (
+          <List type="unordered">
+            {problem.recommendedActions.map((action) => (
+              <ListItem key={action}>
+                <Text weight="semibold">{text(action)}</Text>
+              </ListItem>
+            ))}
+          </List>
+        ) : null}
+        {persisted ? (
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Textfield
+              value={ticketKey}
+              placeholder={text('problem.ticketKey')}
+              onChange={(event) => setTicketKey(event.target.value)}
+            />
+            <Button
+              appearance="default"
+              onClick={() => {
+                const key = ticketKey.trim();
+                if (!key) {
+                  return;
+                }
+                invoke('linkProblemTicket', { problemId, ticketKey: key }).then(() => {
+                  setTicketKey('');
+                  reload();
+                });
+              }}
+            >
+              {text('problem.linkTicket')}
+            </Button>
+          </Inline>
+        ) : null}
         <Inline space="space.100" alignBlock="center" shouldWrap>
           <Button
             appearance="primary"
             onClick={() =>
-              recordNotice({
-                id: 'diagnostic',
-                appearance: 'information',
-              })
+              persisted
+                ? invoke('recordProblemDiagnostic', { problemId }).then(reload)
+                : recordNotice({ id: 'diagnostic', appearance: 'information' })
             }
           >
             {text('problem.diagnosticButton')}
@@ -282,10 +345,9 @@ export const ProblemResolution = ({ problemId }) => {
           <Button
             appearance="warning"
             onClick={() =>
-              recordNotice({
-                id: 'review',
-                appearance: 'warning',
-              })
+              persisted
+                ? invoke('recordProblemReview', { problemId }).then(reload)
+                : recordNotice({ id: 'review', appearance: 'warning' })
             }
           >
             {text('problem.reviewButton')}

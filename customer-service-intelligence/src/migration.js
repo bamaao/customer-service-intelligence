@@ -1,0 +1,79 @@
+import { migrationRunner } from '@forge/sql';
+
+export const CREATE_PROBLEMS = `CREATE TABLE IF NOT EXISTS problems (
+  problem_id VARCHAR(64) PRIMARY KEY,
+  summary VARCHAR(500) NOT NULL,
+  status VARCHAR(64) NOT NULL
+)`;
+
+export const CREATE_PROBLEM_TICKETS = `CREATE TABLE IF NOT EXISTS problem_tickets (
+  problem_id VARCHAR(64) NOT NULL,
+  ticket_key VARCHAR(64) NOT NULL,
+  PRIMARY KEY (problem_id, ticket_key)
+)`;
+
+export const CREATE_STEPS = `CREATE TABLE IF NOT EXISTS investigation_steps (
+  problem_id VARCHAR(64) NOT NULL,
+  position INT NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  detail VARCHAR(1000) NULL,
+  PRIMARY KEY (problem_id, position)
+)`;
+
+export const CREATE_EVIDENCE = `CREATE TABLE IF NOT EXISTS evidence (
+  problem_id VARCHAR(64) NOT NULL,
+  evidence_id VARCHAR(64) NOT NULL,
+  evidence_type VARCHAR(64) NOT NULL,
+  source_system VARCHAR(64) NOT NULL,
+  source_object_id VARCHAR(200) NOT NULL,
+  summary VARCHAR(2000) NOT NULL,
+  validation_status VARCHAR(64) NOT NULL,
+  PRIMARY KEY (problem_id, evidence_id)
+)`;
+
+export const CREATE_HYPOTHESES = `CREATE TABLE IF NOT EXISTS hypotheses (
+  problem_id VARCHAR(64) NOT NULL,
+  hypothesis_id VARCHAR(64) NOT NULL,
+  title VARCHAR(500) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  likelihood VARCHAR(64) NULL,
+  supporting VARCHAR(2000) NOT NULL,
+  contradicting VARCHAR(2000) NULL,
+  PRIMARY KEY (problem_id, hypothesis_id)
+)`;
+
+export const CREATE_TASKS = `CREATE TABLE IF NOT EXISTS tasks (
+  problem_id VARCHAR(64) NOT NULL,
+  task_id VARCHAR(64) NOT NULL,
+  task_type VARCHAR(64) NOT NULL,
+  title VARCHAR(500) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  idempotency_key VARCHAR(200) NOT NULL,
+  depends_on_task_id VARCHAR(64) NULL,
+  PRIMARY KEY (problem_id, task_id)
+)`;
+
+export const CREATE_AUDITS = `CREATE TABLE IF NOT EXISTS investigation_audits (
+  problem_id VARCHAR(64) NOT NULL,
+  audit_id VARCHAR(64) NOT NULL,
+  action VARCHAR(64) NOT NULL,
+  task_id VARCHAR(64) NOT NULL,
+  summary VARCHAR(2000) NOT NULL,
+  PRIMARY KEY (problem_id, audit_id)
+)`;
+
+const runner = migrationRunner
+  .enqueue('v001_create_problems', CREATE_PROBLEMS)
+  .enqueue('v002_create_problem_tickets', CREATE_PROBLEM_TICKETS)
+  .enqueue('v003_create_investigation_steps', CREATE_STEPS)
+  .enqueue('v004_create_evidence', CREATE_EVIDENCE)
+  .enqueue('v005_create_hypotheses', CREATE_HYPOTHESES)
+  .enqueue('v006_create_tasks', CREATE_TASKS)
+  .enqueue('v007_create_investigation_audits', CREATE_AUDITS);
+
+export const applyMigrations = () => runner.run();
+
+export const runMigration = async () => {
+  await applyMigrations();
+};

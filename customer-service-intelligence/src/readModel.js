@@ -1,5 +1,12 @@
 import { auditRecord, authorize } from './access.js';
 import { permissionDenied } from './jiraClient.js';
+import {
+  linkTicket,
+  openProblem,
+  recordDiagnostic,
+  submitReview,
+  toResolution,
+} from './investigationState.js';
 import { buildLiveTicket, confluenceCql, loadLiveWorkspace, similarJql } from './queue.js';
 
 export const SERVICE_KEY = 'csi';
@@ -21,18 +28,19 @@ export function createReadHandlers({
   sampleData,
   now = () => new Date().toISOString(),
   jira,
+  problemStore,
 } = {}) {
   return {
     getServiceWorkspace: (request) =>
       readWorkspace(request?.context, { invokeService, sampleData, now, jira }),
     getTicketIntelligence: (request) =>
       readTicket(request?.context, request?.payload, { invokeService, sampleData, now, jira }),
-    getProblemResolution: ({ payload } = {}) =>
-      read(
-        `/v1/problems/${encodeURIComponent(payload?.problemId || 'PRB-00128')}`,
-        invokeService,
-        () => sampleData.getProblemResolution(payload?.problemId),
-      ),
+    getProblemResolution: (request) =>
+      readProblem(request?.context, request?.payload, { invokeService, sampleData, problemStore }),
+    openProblem: (request) => changeProblem(request, 'open', { problemStore }),
+    linkProblemTicket: (request) => changeProblem(request, 'link', { problemStore }),
+    recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore }),
+    recordProblemReview: (request) => changeProblem(request, 'review', { problemStore }),
     getCustomer360: ({ payload } = {}) =>
       read(
         `/v1/customers/${encodeURIComponent(payload?.customerId || 'acme')}`,
@@ -195,6 +203,68 @@ async function collectedSearch({ allowed, reason, query, read, action, at }) {
     }
     throw error;
   }
+}
+
+async function readProblem(context, payload, { invokeService, sampleData, problemStore }) {
+  const problemId = payload?.problemId || 'PRB-00128';
+  const decision = authorize(context, 'jsm.queue');
+  if (!decision.allowed) {
+    const body = await read(
+      `/v1/problems/${encodeURIComponent(problemId)}`,
+      invokeService,
+      () => sampleData.getProblemResolution(problemId),
+    );
+    return { ...body, source: { kind: 'sample', reason: decision.reason } };
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const state = await problemStore.read(problemId);
+  if (!state) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  return toResolution(state);
+}
+
+async function changeProblem(request, kind, { problemStore }) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const existing = await problemStore.read(problemId);
+  if (kind === 'open') {
+    const next = openProblem(existing, {
+      problemId,
+      summary: request.payload.summary || existing?.summary || '',
+      ticketKey: request.payload.ticketKey,
+    });
+    return toResolution(await problemStore.save(next));
+  }
+  if (!existing) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  const ticketKey = request.payload.ticketKey;
+  const next =
+    kind === 'link'
+      ? linkTicket(existing, requiredTicket(ticketKey))
+      : kind === 'diagnostic'
+        ? recordDiagnostic(existing)
+        : submitReview(existing);
+  return toResolution(await problemStore.save(next));
+}
+
+function requiredTicket(ticketKey) {
+  if (!ticketKey) {
+    throw new Error('ticket key is required');
+  }
+  return ticketKey;
 }
 
 async function read(path, invokeService, fallback) {
