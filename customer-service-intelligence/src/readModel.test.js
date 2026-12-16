@@ -76,15 +76,16 @@ test('each resolver keeps its container path', async () => {
   await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1030' } });
   await handlers.getProblemResolution({ payload: { problemId: 'PRB-00112' } });
   await handlers.getCustomer360({ payload: { customerId: 'acme' } });
-  await handlers.getKnowledgeIntelligence();
+  const knowledge = await handlers.getKnowledgeIntelligence();
 
   assert.deepEqual(calls, [
     { serviceKey: 'csi', path: '/v1/workspace', method: 'GET' },
     { serviceKey: 'csi', path: '/v1/tickets/JSM-1030', method: 'GET' },
     { serviceKey: 'csi', path: '/v1/problems/PRB-00112', method: 'GET' },
     { serviceKey: 'csi', path: '/v1/customers/acme', method: 'GET' },
-    { serviceKey: 'csi', path: '/v1/knowledge', method: 'GET' },
   ]);
+  assert.equal(knowledge.compiled, false);
+  assert.equal(JSON.stringify(knowledge).includes('2486'), false);
 });
 
 test('missing container returns the same sample read model', async () => {
@@ -148,7 +149,10 @@ test('unexpected container failures are not replaced by sample data', async () =
     throw new Error('connection reset');
   });
 
-  await assert.rejects(handlers.getKnowledgeIntelligence(), /connection reset/);
+  await assert.rejects(handlers.getServiceWorkspace(), /connection reset/);
+  const knowledge = await handlers.getKnowledgeIntelligence();
+  assert.equal(knowledge.compiled, false);
+  assert.equal(JSON.stringify(knowledge).includes('2486'), false);
 });
 
 test('installed invokeService outside Forge keeps the sample read model', async () => {
@@ -880,4 +884,189 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /engine: mysql/);
   assert.match(manifest, /objectStore:/);
   assert.match(manifest, /storageClass: standard/);
+  assert.match(manifest, /avi:jira:created:issue/);
+  assert.match(manifest, /index.onIssueCreated/);
+});
+
+test('a bug is not created when a similar bug already exists', async () => {
+  const problemStore = createMemoryProblemStore();
+  let created = 0;
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore,
+    jira: {
+      async search() {
+        return [{ key: 'BUG-3', summary: 'Pool exhaustion' }];
+      },
+    },
+    actionWriter: {
+      async createBug() {
+        created += 1;
+        return { id: 'BUG-9' };
+      },
+    },
+  });
+  const context = { installation: installed };
+  await handlers.openProblem({ context, payload: { problemId: 'PRB-7', summary: 'Timeouts', ticketKey: 'SD-1' } });
+  const refused = await handlers.requestProblemAction({
+    context,
+    payload: { problemId: 'PRB-7', actionType: 'create_bug', target: 'SUP', summary: 'Pool exhaustion' },
+  });
+  const loaded = await handlers.getProblemResolution({ context, payload: { problemId: 'PRB-7' } });
+
+  assert.equal(refused.reason, 'duplicate_bug');
+  assert.equal(refused.duplicates[0].key, 'BUG-3');
+  assert.equal(created, 0);
+  assert.equal(loaded.problem.actions.some((item) => item.actionType === 'create_bug'), false);
+  assert.equal(loaded.problem.hypotheses.length, 0);
+});
+
+test('an approved bug creation is one write and stays unconfirmed evidence', async () => {
+  const problemStore = createMemoryProblemStore();
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    now: () => '2026-12-16T10:00:00.000Z',
+    problemStore,
+    jira: { async search() { return []; } },
+    actionWriter: {
+      async createBug() {
+        return { id: 'BUG-9' };
+      },
+    },
+  });
+  const context = { installation: installed };
+  await handlers.openProblem({ context, payload: { problemId: 'PRB-7', summary: 'Timeouts', ticketKey: 'SD-1' } });
+  const recorded = await handlers.recordProblemEvidence({
+    context,
+    payload: { problemId: 'PRB-7', evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Timeout incident' },
+  });
+  const waiting = await handlers.requestProblemAction({
+    context,
+    payload: { problemId: 'PRB-7', actionType: 'create_bug', target: 'SUP', summary: 'Pool exhaustion' },
+  });
+  const created = await handlers.decideProblemAction({
+    context,
+    payload: { problemId: 'PRB-7', actionId: waiting.problem.actions.at(-1).id, decision: 'approved' },
+  });
+
+  assert.equal(recorded.problem.evidence[0].collectedAt, '2026-12-16T10:00:00.000Z');
+  assert.equal(recorded.problem.evidence[0].permissionBasis, 'acting_user');
+  assert.equal(waiting.problem.status, 'AwaitingApproval');
+  assert.equal(created.problem.actions.find((item) => item.actionType === 'create_bug').status, 'Executed');
+  assert.equal(created.problem.evidence.some((item) => item.sourceObjectId === 'BUG-9'), true);
+  assert.equal(created.problem.hypotheses.length, 0);
+  assert.equal(JSON.stringify(created.problem.relationships).includes('caused_by'), false);
+});
+
+test('confirmation is stored only through the confirm action', async () => {
+  const problemStore = createMemoryProblemStore();
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore,
+  });
+  const context = { installation: installed };
+  const problemId = 'PRB-7';
+  await handlers.openProblem({ context, payload: { problemId, summary: 'Timeouts', ticketKey: 'SD-1' } });
+  await handlers.recordProblemEvidence({
+    context,
+    payload: { problemId, evidenceType: 'bug', sourceObjectId: 'BUG-1', summary: 'Pool change' },
+  });
+  await handlers.proposeProblemHypothesis({
+    context,
+    payload: { problemId, title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] },
+  });
+  await handlers.proposeProblemSolution({
+    context,
+    payload: {
+      problemId,
+      hypothesisId: 'HYP-0001',
+      summary: 'Restore the limit',
+      validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+    },
+  });
+  await handlers.recordProblemValidation({ context, payload: { problemId, planId: 'PLN-0001', result: 'Passed' } });
+  const reviewed = await handlers.recordProblemReview({ context, payload: { problemId } });
+  const confirmed = await handlers.confirmProblemHypothesis({
+    context,
+    payload: {
+      problemId,
+      hypothesisId: 'HYP-0001',
+      confirmer: 'Ada',
+      basis: 'Timeout rate stayed under 1% for 30 minutes.',
+    },
+  });
+
+  assert.equal(reviewed.problem.hypotheses[0].status, 'Proposed');
+  assert.equal(confirmed.problem.hypotheses[0].status, 'Confirmed');
+  assert.equal(confirmed.problem.hypotheses[0].confirmer, 'Ada');
+  assert.equal(confirmed.problem.status, 'Investigation');
+});
+
+test('installed knowledge compiles stored problems instead of the container sample', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: ['SD-9'],
+    steps: [],
+    hypotheses: [
+      {
+        id: 'HYP-1',
+        title: '连接池耗尽',
+        status: 'Confirmed',
+        confirmer: 'Ada',
+        confirmationBasis: '错误率下降',
+      },
+    ],
+    evidence: [{ id: 'EV-1', sourceObjectId: 'SD-9', summary: '升级到 3.2.1 后 HTTP 504。见 SD-9。' }],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  let containerCalls = 0;
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      containerCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ metrics: [{ value: 2486 }] }) };
+    },
+    sampleData,
+    problemStore,
+    objectStore,
+    jira: {
+      confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
+    },
+  });
+  const context = { installation: installed };
+
+  const view = await handlers.getKnowledgeIntelligence({ context });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  const searched = await handlers.searchWiki({ context, payload: { query: '504', pageId: 'sources/PRB-7' } });
+
+  assert.equal(containerCalls, 0);
+  assert.equal(view.compiled, true);
+  assert.equal(view.engine.denseEmbedder, false);
+  assert.equal(view.engine.indexes.includes('bm25'), true);
+  assert.equal(JSON.stringify(view).includes('2486'), false);
+  assert.equal(view.updates.some((item) => item.pageId === 'syntheses/PRB-7'), true);
+  assert.equal(view.updates.some((item) => item.pageId === 'sources/confluence-99'), true);
+  assert.equal(stored.pages.some((page) => page.pageId === 'entities/SD-9'), true);
+  assert.match(stored.pages.find((page) => page.pageId === 'syntheses/PRB-7').body, /确认人：Ada/);
+  assert.equal(searched.compiled, true);
+  assert.equal(searched.hits[0].sourceRefs.includes('PRB-7'), true);
+  assert.equal(searched.expanded.some((page) => page.pageId === 'entities/http-504'), true);
+  assert.equal(searched.engine.denseEmbedder, false);
 });

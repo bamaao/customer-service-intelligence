@@ -5,9 +5,11 @@ import {
   HIGH_JQL,
   OPEN_JQL,
   SLA_JQL,
+  bugJql,
   buildLiveTicket,
   confluenceCql,
   loadLiveWorkspace,
+  observeTicket,
   similarJql,
   workspaceFromCounts,
 } from './queue.js';
@@ -68,11 +70,30 @@ test('a live ticket keeps search results as evidence and has no conclusion', () 
 
   assert.equal(ticket.found, true);
   assert.equal(ticket.ticket.conclusion, undefined);
-  assert.deepEqual(ticket.ticket.understanding, []);
+  assert.deepEqual(ticket.ticket.understanding, [
+    { label: 'ticket.symptom', value: 'API timeout', basis: 'ticket.observedText' },
+  ]);
   assert.equal(ticket.ticket.evidence[0].title, 'ticket.similarTickets');
+  assert.equal(ticket.ticket.evidence[0].locator, 'SD-2');
   assert.match(ticket.ticket.evidence[0].detail, /SD-2/);
   assert.equal(ticket.ticket.evidence[1].title, 'ticket.confluencePages');
   assert.equal(ticket.ticket.evidence[1].detail, 'Timeout runbook');
+});
+
+test('ticket text yields observations and not a conclusion', () => {
+  const observed = observeTicket({
+    summary: '升级到 3.2.1 之后订单超时',
+    description: 'HTTP 504 in production. SD-12 is a different ticket.',
+  });
+
+  assert.deepEqual(observed, [
+    { label: 'ticket.symptom', value: '升级到 3.2.1 之后订单超时', basis: 'ticket.observedText' },
+    { label: 'ticket.version', value: '3.2.1', basis: 'ticket.observedText' },
+    { label: 'ticket.error', value: '504', basis: 'ticket.observedText' },
+    { label: 'ticket.environment', value: 'production', basis: 'ticket.observedText' },
+  ]);
+  assert.equal(bugJql('Pool exhaustion'), 'issuetype = Bug AND text ~ "Pool exhaustion" ORDER BY updated DESC');
+  assert.equal(bugJql('a'), null);
 });
 
 test('sla field errors are omitted and other queue errors propagate', async () => {

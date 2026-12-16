@@ -151,11 +151,17 @@ test('solution criteria and evidence links are stored with the hypothesis', asyn
   const plan = sql.calls.find((call) => call.query.startsWith('INSERT INTO resolution_plans'));
   const link = sql.calls.find((call) => call.query.startsWith('INSERT INTO hypothesis_evidence'));
   const hypothesis = sql.calls.find((call) => call.query.startsWith('INSERT INTO hypotheses'));
+  const provenance = sql.calls.find((call) => call.query.startsWith('INSERT INTO evidence_provenance'));
+  const relationship = sql.calls.find((call) => call.query.startsWith('INSERT INTO problem_relationships'));
+  const gap = sql.calls.find((call) => call.query.startsWith('INSERT INTO investigation_gaps'));
   assert.equal(plan.params[4], 'Timeout rate stays under 1% for 30 minutes');
   assert.equal(plan.params[5], 'Passed');
   assert.deepEqual(link.params.slice(1), ['HYP-0001', 'EV-0001', 'supporting']);
   assert.equal(hypothesis.params[3], 'Proposed');
   assert.equal(state.status, 'Investigation');
+  assert.equal(provenance, undefined);
+  assert.equal(relationship.params[2], 'correlation');
+  assert.equal(gap.params[1], 'GAP-link-ticket');
 });
 
 test('a missing problem reads as empty', async () => {

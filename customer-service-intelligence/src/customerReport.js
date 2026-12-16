@@ -20,7 +20,36 @@ export function riskFromFacts({ sla, high, unassigned, problems = [] } = {}) {
   return { label: 'customer.riskClear', basis: 'customer.basisClear', count: 0, tone: 'success' };
 }
 
-export function customerFromFacts({ customerId, open, high, unassigned, sla, issues = [], problems = [] }) {
+export function reportersFromIssues(issues = []) {
+  const groups = new Map();
+  for (const issue of issues) {
+    const accountId = issue.reporter?.accountId;
+    if (!accountId) {
+      continue;
+    }
+    const current = groups.get(accountId) || {
+      id: accountId,
+      name: issue.reporter.name || accountId,
+      issues: [],
+    };
+    current.issues.push(issue);
+    groups.set(accountId, current);
+  }
+  return [...groups.values()];
+}
+
+export function customerFromFacts({
+  customerId,
+  name,
+  segment,
+  plan,
+  open,
+  high,
+  unassigned,
+  sla,
+  issues = [],
+  problems = [],
+}) {
   const openProblems = problems.filter((item) => item.status !== 'Closed' && item.status !== 'Resolved');
   const risk = riskFromFacts({ sla, high, unassigned, problems });
   return {
@@ -28,9 +57,9 @@ export function customerFromFacts({ customerId, open, high, unassigned, sla, iss
     source: { kind: 'jsm' },
     customer: {
       id: customerId || 'service-desk',
-      name: 'customer.serviceDesk',
-      segment: 'customer.segmentQueue',
-      plan: 'customer.planVisible',
+      name: name || 'customer.serviceDesk',
+      segment: segment || 'customer.segmentQueue',
+      plan: plan || 'customer.planVisible',
       status: sla > 0 ? 'At risk' : 'Active',
       statusTone: sla > 0 ? 'warning' : 'success',
       metrics: [

@@ -98,7 +98,11 @@ const HypothesisCard = ({ hypotheses }) => {
               <Inline spread="space-between" alignBlock="center">
                 <Text weight="bold">{text(hypothesis.title)}</Text>
                 <Inline space="space.100" alignBlock="center">
-                  {hypothesis.status ? <Lozenge appearance="inprogress">{text(hypothesis.status)}</Lozenge> : null}
+                  {hypothesis.status ? (
+                    <Lozenge appearance={hypothesis.status === 'Confirmed' ? 'success' : 'inprogress'}>
+                      {text(hypothesis.status)}
+                    </Lozenge>
+                  ) : null}
                   {hypothesis.likelihood ? (
                     <Lozenge appearance="warning">{text(hypothesis.likelihood)}</Lozenge>
                   ) : null}
@@ -107,6 +111,11 @@ const HypothesisCard = ({ hypotheses }) => {
               <EvidenceLine label="problem.supporting" value={hypothesis.supporting} />
               {hypothesis.contradicting ? (
                 <EvidenceLine label="problem.contradicting" value={hypothesis.contradicting} />
+              ) : null}
+              {hypothesis.confirmer ? (
+                <Text size="small" color="color.text.subtle">
+                  {text('problem.confirmedBy', { name: hypothesis.confirmer, basis: hypothesis.confirmationBasis || '' })}
+                </Text>
               ) : null}
             </Stack>
           </Box>
@@ -134,6 +143,8 @@ export const ProblemResolution = ({ problemId }) => {
   const [validationCriteria, setValidationCriteria] = useState('');
   const [actionError, setActionError] = useState('');
   const [actionType, setActionType] = useState('jsm_note');
+  const [confirmer, setConfirmer] = useState('');
+  const [confirmationBasis, setConfirmationBasis] = useState('');
   const [actionTarget, setActionTarget] = useState('');
   const [actionSummary, setActionSummary] = useState('');
 
@@ -190,7 +201,16 @@ export const ProblemResolution = ({ problemId }) => {
   const run = (name, payload) => {
     setActionError('');
     return invoke(name, payload)
-      .then(() => {
+      .then((result) => {
+        if (result?.reason === 'duplicate_bug') {
+          const keys = (result.duplicates || []).map((item) => item.key).join(', ');
+          setActionError(text('problem.duplicateBug', { keys }));
+          return false;
+        }
+        if (result?.reason === 'bug_summary_not_searchable') {
+          setActionError(text('problem.bugSummaryRequired'));
+          return false;
+        }
         reload();
         return true;
       })
@@ -293,6 +313,41 @@ export const ProblemResolution = ({ problemId }) => {
         </Stack>
       </Box>
 
+      {problem.gaps?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.gaps')}
+          </Heading>
+          <List type="unordered">
+            {problem.gaps.map((gap) => (
+              <ListItem key={gap.id}>
+                <Text>{text(gap.detail)}</Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
+      {problem.relationships?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.relationships')}
+          </Heading>
+          <List type="unordered">
+            {problem.relationships.map((item) => (
+              <ListItem key={item.id}>
+                <Text>
+                  {text('problem.relationItem', {
+                    relation: text(`problem.relation.${item.relation}`),
+                    to: item.toId,
+                  })}
+                </Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
       {problem.evidence?.length ? (
         <Stack space="space.150">
           <Heading size="small" as="h2">
@@ -301,14 +356,21 @@ export const ProblemResolution = ({ problemId }) => {
           <List type="unordered">
             {problem.evidence.map((item) => (
               <ListItem key={item.id}>
-                <Text>
-                  {text('problem.evidenceItem', {
-                    id: item.id,
-                    kind: text(`problem.evidenceKind.${item.evidenceType}`),
-                    source: item.sourceObjectId,
-                    summary: text(item.summary),
-                  })}
-                </Text>
+                <Stack space="space.050">
+                  <Text>
+                    {text('problem.evidenceItem', {
+                      id: item.id,
+                      kind: text(`problem.evidenceKind.${item.evidenceType}`),
+                      source: item.sourceObjectId,
+                      summary: text(item.summary),
+                    })}
+                  </Text>
+                  {item.collectedAt ? (
+                    <Text size="small" color="color.text.subtlest">
+                      {`${item.collectedAt}${item.permissionBasis ? ` · ${item.permissionBasis}` : ''}${item.sourceLocator ? ` · ${item.sourceLocator}` : ''}`}
+                    </Text>
+                  ) : null}
+                </Stack>
               </ListItem>
             ))}
           </List>
@@ -416,7 +478,7 @@ export const ProblemResolution = ({ problemId }) => {
           {persisted ? (
             <Stack space="space.100">
               <Inline space="space.100" alignBlock="center" shouldWrap>
-                {['jsm_note', 'link_bug', 'confluence_draft', 'change_status', 'customer_reply'].map((kind) => (
+                {['jsm_note', 'link_bug', 'create_bug', 'confluence_draft', 'change_status', 'customer_reply'].map((kind) => (
                   <Button key={kind} appearance={actionType === kind ? 'primary' : 'subtle'} onClick={() => setActionType(kind)}>
                     {text(`problem.actionType.${kind}`)}
                   </Button>
@@ -494,7 +556,7 @@ export const ProblemResolution = ({ problemId }) => {
         {persisted ? (
           <Stack space="space.100">
             <Inline space="space.100" alignBlock="center" shouldWrap>
-              {['bug', 'incident', 'pull_request'].map((kind) => (
+              {['bug', 'incident', 'pull_request', 'knowledge'].map((kind) => (
                 <Button
                   key={kind}
                   appearance={evidenceKind === kind ? 'primary' : 'subtle'}
@@ -612,6 +674,43 @@ export const ProblemResolution = ({ problemId }) => {
                 {text('problem.proposeSolution')}
               </Button>
             </Inline>
+            {persisted && problem.gaps?.some((gap) => gap.kind === 'human_confirmation' && gap.status === 'Open') ? (
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Textfield
+                  value={confirmer}
+                  placeholder={text('problem.confirmer')}
+                  onChange={(event) => setConfirmer(event.target.value)}
+                />
+                <Textfield
+                  value={confirmationBasis}
+                  placeholder={text('problem.confirmationBasis')}
+                  onChange={(event) => setConfirmationBasis(event.target.value)}
+                />
+                <Button
+                  appearance="warning"
+                  onClick={() => {
+                    const name = confirmer.trim();
+                    const basis = confirmationBasis.trim();
+                    const hypothesisId = problem.gaps.find(
+                      (gap) => gap.kind === 'human_confirmation' && gap.status === 'Open',
+                    )?.hypothesisId;
+                    if (!name || !basis || !hypothesisId) {
+                      setActionError(text('problem.actionRequired'));
+                      return;
+                    }
+                    run('confirmProblemHypothesis', { problemId, hypothesisId, confirmer: name, basis }).then((saved) => {
+                      if (!saved) {
+                        return;
+                      }
+                      setConfirmer('');
+                      setConfirmationBasis('');
+                    });
+                  }}
+                >
+                  {text('problem.confirm')}
+                </Button>
+              </Inline>
+            ) : null}
             {actionError ? (
               <SectionMessage appearance="error" title={text('problem.actionFailed')}>
                 <Text>{actionError}</Text>

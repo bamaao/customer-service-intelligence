@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import {
   Box,
+  Button,
   DynamicTable,
   Heading,
   Inline,
@@ -14,6 +15,7 @@ import {
   Spinner,
   Stack,
   Text,
+  Textfield,
   xcss,
 } from '@forge/react';
 import { useAppNavigation } from './navigation';
@@ -32,6 +34,12 @@ const metricColumnStyles = xcss({
 });
 
 const formatCount = (value) => Number(value).toLocaleString('en-US');
+
+const shownReason = (text, reason) => {
+  const key = `knowledge.reason.${reason}`;
+  const translated = text(key);
+  return translated === key ? reason : translated;
+};
 
 const sourcePath = (update) => {
   if (update.sourceKind === 'problem') {
@@ -92,6 +100,9 @@ export const KnowledgeIntelligence = () => {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState([]);
+  const [searchNote, setSearchNote] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -136,14 +147,29 @@ export const KnowledgeIntelligence = () => {
     return <Spinner size="large" label={text('knowledge.loading')} />;
   }
 
+  const search = () => {
+    invoke('searchWiki', { query })
+      .then((result) => {
+        setHits(result?.hits || []);
+        setSearchNote(result?.compiled ? '' : result?.source?.reason || 'no_corpus');
+      })
+      .catch((caught) => {
+        setHits([]);
+        setSearchNote(caught instanceof Error ? caught.message : text('knowledge.couldNotLoad'));
+      });
+  };
+
   return (
     <Stack space="space.300">
       <Inline spread="space-between" alignBlock="center">
         <Heading size="medium" as="h1">
           {text('nav.knowledgeIntelligence')}
         </Heading>
-        <Lozenge appearance="success">Hybrid Wiki-RAG</Lozenge>
+        <Lozenge appearance={data.compiled ? 'inprogress' : 'default'}>
+          {text(data.compiled ? 'knowledge.compiled' : 'knowledge.notCompiled')}
+        </Lozenge>
       </Inline>
+      <Text>{text(data.compiled ? 'knowledge.indexLive' : 'knowledge.notCompiledBody')}</Text>
 
       <Inline shouldWrap space="space.200" alignBlock="start">
         {data.metrics.map((metric) => (
@@ -162,7 +188,7 @@ export const KnowledgeIntelligence = () => {
             <ListItem key={step.name}>
               <Inline space="space.050" alignBlock="baseline" shouldWrap>
                 <Text weight="semibold">{`${text(step.name)} —`}</Text>
-                <Text>{text(step.detail)}</Text>
+                <Text>{text(step.detail, { count: step.count ?? 0 })}</Text>
               </Inline>
             </ListItem>
           ))}
@@ -185,6 +211,32 @@ export const KnowledgeIntelligence = () => {
           rows={buildRows(data.updates, navigate, text)}
           emptyView={<Text>{text('knowledge.empty')}</Text>}
         />
+      </Stack>
+
+      <Stack space="space.150">
+        <Heading size="small" as="h2">
+          {text('knowledge.searchTitle')}
+        </Heading>
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <Textfield
+            value={query}
+            placeholder={text('knowledge.query')}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Button appearance="primary" onClick={search}>
+            {text('knowledge.search')}
+          </Button>
+        </Inline>
+        {searchNote ? <Text>{shownReason(text, searchNote)}</Text> : null}
+        {hits.length ? (
+          <List type="unordered">
+            {hits.map((hit) => (
+              <ListItem key={hit.pageId}>
+                <Text>{`${hit.title} — ${hit.summary}`}</Text>
+              </ListItem>
+            ))}
+          </List>
+        ) : null}
       </Stack>
     </Stack>
   );

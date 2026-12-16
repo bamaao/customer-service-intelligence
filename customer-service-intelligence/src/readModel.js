@@ -1,6 +1,7 @@
 import { auditRecord, authorize } from './access.js';
 import { permissionDenied } from './jiraClient.js';
 import {
+  confirmHypothesis,
   decideAction,
   finishAction,
   linkTicket,
@@ -15,11 +16,20 @@ import {
   submitReview,
   toResolution,
 } from './investigationState.js';
-import { customerFromFacts, managementFromFacts } from './customerReport.js';
+import { customerFromFacts, managementFromFacts, reportersFromIssues } from './customerReport.js';
 import { customerServicePack, indexCatalog } from './domainPack.js';
 import { INCIDENT_INDEX_ID, prepareIncidentIndex, projectIncidentView } from './incidentView.js';
 import { createRetrievalIndex, documentsFromProblem, indexObjectKey, saveProblemIndexes } from './retrievalIndex.js';
-import { buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
+import { bugJql, buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
+import {
+  compileCorpus,
+  documentsFromProblems,
+  emptyKnowledge,
+  expandLinks,
+  hybridSearch,
+  projectKnowledge,
+  readWikiPage,
+} from './wikiCorpus.js';
 
 export const SERVICE_KEY = 'csi';
 
@@ -55,14 +65,29 @@ export function createReadHandlers({
     linkProblemTicket: (request) => changeProblem(request, 'link', { problemStore, objectStore }),
     recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore, objectStore }),
     recordProblemReview: (request) => changeProblem(request, 'review', { problemStore, objectStore }),
-    recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore, objectStore }),
+    recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore, objectStore, now }),
+    confirmProblemHypothesis: (request) => changeProblem(request, 'confirm', { problemStore, objectStore }),
     proposeProblemHypothesis: (request) => changeProblem(request, 'hypothesis', { problemStore, objectStore }),
     proposeProblemSolution: (request) => changeProblem(request, 'solution', { problemStore, objectStore }),
     recordProblemValidation: (request) => changeProblem(request, 'validation', { problemStore, objectStore }),
     requestProblemAction: (request) =>
-      changeAction(request, problemStore, objectStore, (state, payload) => stageAction(state, payload), actionWriter),
+      changeAction(
+        request,
+        problemStore,
+        objectStore,
+        (state, payload) => stageAction(state, payload),
+        actionWriter,
+        jira,
+      ),
     decideProblemAction: (request) =>
-      changeAction(request, problemStore, objectStore, (state, payload) => decideAction(state, payload), actionWriter),
+      changeAction(
+        request,
+        problemStore,
+        objectStore,
+        (state, payload) => decideAction(state, payload),
+        actionWriter,
+        jira,
+      ),
     submitProblemKnowledge: (request) =>
       changeProblem(request, 'knowledge', { problemStore, objectStore }),
     getIncidentIntelligence: (request) =>
@@ -77,9 +102,89 @@ export function createReadHandlers({
       indexes: indexCatalog(),
     }),
     searchProblemEvidence: (request) => searchEvidence(request, { problemStore, objectStore }),
-    getKnowledgeIntelligence: () =>
-      read('/v1/knowledge', invokeService, () => sampleData.getKnowledgeIntelligence()),
+    getKnowledgeIntelligence: (request) =>
+      readKnowledge(request?.context, { jira, problemStore, objectStore }),
+    searchWiki: (request) => searchCompiledWiki(request, { jira, problemStore, objectStore }),
   };
+}
+
+const WIKI_CORPUS_KEY = 'csi-wiki-corpus';
+
+async function readKnowledge(context, dependencies) {
+  const compiled = await compileInstalledWiki(context, dependencies);
+  return compiled.view;
+}
+
+async function searchCompiledWiki(request, dependencies) {
+  const compiled = await compileInstalledWiki(request?.context, dependencies);
+  if (!compiled.corpus) {
+    return {
+      compiled: false,
+      hits: [],
+      source: compiled.view.source,
+      engine: compiled.view.engine,
+    };
+  }
+  const pageId = request?.payload?.pageId;
+  return {
+    compiled: true,
+    hits: hybridSearch(compiled.corpus, request?.payload?.query || ''),
+    page: pageId ? readWikiPage(compiled.corpus, pageId) : null,
+    expanded: pageId ? expandLinks(compiled.corpus, pageId, 1) : [],
+    engine: { denseEmbedder: false, indexes: ['bm25', 'tfidf', 'link_graph'] },
+  };
+}
+
+async function compileInstalledWiki(context, { jira, problemStore, objectStore }) {
+  const decision = authorize(context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { corpus: null, view: emptyKnowledge(decision.reason) };
+  }
+  const documents = await gatherWikiDocuments(context, { jira, problemStore });
+  if (documents.length === 0) {
+    return { corpus: null, view: emptyKnowledge('no_corpus') };
+  }
+  const corpus = compileCorpus(documents);
+  if (typeof objectStore?.put === 'function') {
+    await objectStore.put(WIKI_CORPUS_KEY, JSON.stringify(corpus));
+  }
+  return { corpus, view: projectKnowledge(corpus) };
+}
+
+async function gatherWikiDocuments(context, { jira, problemStore }) {
+  const problems = [];
+  if (typeof problemStore?.list === 'function') {
+    const listed = await problemStore.list();
+    for (const item of listed) {
+      const state = typeof problemStore.read === 'function' ? await problemStore.read(item.id) : item;
+      if (state) {
+        problems.push(state);
+      }
+    }
+  }
+  const documents = documentsFromProblems(problems);
+  const confluenceDecision = authorize(context, 'confluence.search');
+  if (!confluenceDecision.allowed || typeof jira?.confluence !== 'function') {
+    return documents;
+  }
+  try {
+    const pages = await jira.confluence('type = page', 25);
+    (pages || []).forEach((page, index) => {
+      if (!page?.title) {
+        return;
+      }
+      documents.push({
+        id: page.id ? `confluence-${page.id}` : `confluence-${index + 1}`,
+        source: 'confluence',
+        title: page.title,
+        text: page.title,
+        locator: page.url || page.id || page.title,
+      });
+    });
+  } catch {
+    return documents;
+  }
+  return documents;
 }
 
 function stamped(body, source, audit) {
@@ -417,6 +522,31 @@ async function readCustomer(context, payload, { invokeService, sampleData, jira,
   }
   const facts = await requireQueue(jira);
   const problems = await requireProblems(problemStore);
+  const reporters = reportersFromIssues(facts.issues);
+  if (reporters.length > 0) {
+    const match = reporters.find((item) => item.id === customerId);
+    if (!match) {
+      return {
+        found: false,
+        customerId,
+        customers: reporters.map((item) => ({ id: item.id, name: item.name, open: item.issues.length })),
+        source: { kind: 'jsm' },
+      };
+    }
+    const keys = new Set(match.issues.map((item) => item.key));
+    const high = match.issues.filter((item) => item.priority === 'High' || item.priority === 'Highest').length;
+    return customerFromFacts({
+      customerId: match.id,
+      name: match.name,
+      segment: 'customer.segmentReporter',
+      open: match.issues.length,
+      high,
+      unassigned: null,
+      sla: null,
+      issues: match.issues,
+      problems: problems.filter((item) => (item.tickets || []).some((key) => keys.has(key))),
+    });
+  }
   return customerFromFacts({ customerId, ...facts, problems });
 }
 
@@ -473,7 +603,7 @@ async function readProblem(context, payload, { invokeService, sampleData, proble
   return toResolution(state);
 }
 
-async function changeProblem(request, kind, { problemStore, objectStore }) {
+async function changeProblem(request, kind, { problemStore, objectStore, now = () => new Date().toISOString() }) {
   const decision = authorize(request?.context, 'jsm.queue');
   if (!decision.allowed) {
     return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
@@ -498,7 +628,7 @@ async function changeProblem(request, kind, { problemStore, objectStore }) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
   const payload = request.payload;
-  const next = transition(kind, existing, payload);
+  const next = transition(kind, existing, payload, now);
   return finishProblemWrite(problemStore, objectStore, next);
 }
 
@@ -508,7 +638,7 @@ async function finishProblemWrite(problemStore, objectStore, next) {
   return toResolution(saved);
 }
 
-function transition(kind, existing, payload) {
+function transition(kind, existing, payload, now) {
   if (kind === 'link') {
     return linkTicket(existing, requiredTicket(payload.ticketKey));
   }
@@ -516,7 +646,17 @@ function transition(kind, existing, payload) {
     return recordDiagnostic(existing);
   }
   if (kind === 'evidence') {
-    return recordEvidence(existing, payload);
+    return recordEvidence(existing, {
+      evidenceType: payload.evidenceType,
+      sourceObjectId: payload.sourceObjectId,
+      summary: payload.summary,
+      sourceLocator: payload.sourceLocator,
+      collectedAt: now(),
+      permissionBasis: 'acting_user',
+    });
+  }
+  if (kind === 'confirm') {
+    return confirmHypothesis(existing, payload);
   }
   if (kind === 'hypothesis') {
     return proposeHypothesis(existing, payload);
@@ -533,7 +673,7 @@ function transition(kind, existing, payload) {
   return submitReview(existing);
 }
 
-async function changeAction(request, problemStore, objectStore, stage, actionWriter) {
+async function changeAction(request, problemStore, objectStore, stage, actionWriter, jira) {
   const decision = authorize(request?.context, 'jsm.queue');
   if (!decision.allowed) {
     return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
@@ -548,6 +688,12 @@ async function changeAction(request, problemStore, objectStore, stage, actionWri
   const existing = await problemStore.read(problemId);
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  if (request.payload?.actionType === 'create_bug') {
+    const refusal = await refuseDuplicateBug(jira, request.payload, problemId);
+    if (refusal) {
+      return refusal;
+    }
   }
   const staged = stage(existing, request.payload);
   const next = staged.execute ? await performAction(staged, actionWriter) : staged.state;
@@ -592,7 +738,31 @@ function dispatchAction(action, writer) {
   if (action.actionType === 'confluence_draft') {
     return writer.createDraft({ spaceKey: action.target, title: action.summary });
   }
+  if (action.actionType === 'create_bug') {
+    return writer.createBug({ projectKey: action.target, summary: action.summary });
+  }
   throw new Error('action is not allowed');
+}
+
+async function refuseDuplicateBug(jira, payload, problemId) {
+  if (typeof jira?.search !== 'function') {
+    throw new Error('jira reader is not configured');
+  }
+  const jql = bugJql(payload.summary);
+  if (!jql) {
+    return { found: true, accepted: false, problemId, reason: 'bug_summary_not_searchable' };
+  }
+  const found = await jira.search(jql, 5);
+  if (found.length === 0) {
+    return null;
+  }
+  return {
+    found: true,
+    accepted: false,
+    problemId,
+    reason: 'duplicate_bug',
+    duplicates: found.map((item) => ({ key: item.key, summary: item.summary || '' })),
+  };
 }
 
 function requiredTicket(ticketKey) {

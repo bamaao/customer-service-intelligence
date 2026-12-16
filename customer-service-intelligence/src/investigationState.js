@@ -11,14 +11,17 @@ const EVIDENCE_SOURCES = {
   incident: { evidenceType: 'incident', sourceSystem: 'incident' },
   bug: { evidenceType: 'bug', sourceSystem: 'jira' },
   pull_request: { evidenceType: 'pull_request', sourceSystem: 'pull_request' },
+  knowledge: { evidenceType: 'knowledge', sourceSystem: 'confluence' },
 };
+
+const RELATIONSHIPS = new Set(['reported_as', 'correlation', 'references']);
 
 export function openProblem(existing, { problemId, summary = '', ticketKey } = {}) {
   const state = existing ? copy(existing) : blank(problemId, summary);
   if (ticketKey) {
     return linkTicket(state, ticketKey);
   }
-  return state;
+  return syncGaps(state);
 }
 
 export function linkTicket(state, ticketKey) {
@@ -26,7 +29,8 @@ export function linkTicket(state, ticketKey) {
   if (!next.tickets.includes(ticketKey)) {
     next.tickets.push(ticketKey);
   }
-  return next;
+  addRelationship(next, 'reported_as', ticketKey);
+  return syncGaps(next);
 }
 
 export function recordDiagnostic(state) {
@@ -49,10 +53,17 @@ export function submitReview(state) {
   );
 }
 
-export function recordEvidence(state, { evidenceType, sourceObjectId, summary } = {}) {
+export function recordEvidence(state, {
+  evidenceType,
+  sourceObjectId,
+  summary,
+  collectedAt,
+  sourceLocator,
+  permissionBasis,
+} = {}) {
   const source = EVIDENCE_SOURCES[evidenceType];
   if (!source) {
-    throw new Error('evidence source must be an incident, bug, or pull request');
+    throw new Error('evidence source must be an incident, bug, pull request, or knowledge page');
   }
   const objectId = requiredText(sourceObjectId, 'source object id');
   const text = requiredText(summary, 'evidence summary');
@@ -60,7 +71,7 @@ export function recordEvidence(state, { evidenceType, sourceObjectId, summary } 
     (item) => item.evidenceType === source.evidenceType && item.sourceObjectId === objectId,
   );
   if (existing) {
-    return copy(state);
+    return syncGaps(copy(state));
   }
   return note(
     state,
@@ -76,7 +87,41 @@ export function recordEvidence(state, { evidenceType, sourceObjectId, summary } 
         sourceObjectId: objectId,
         summary: text,
         validationStatus: 'observed',
+        ...provenance({ collectedAt, sourceLocator, permissionBasis }),
       });
+      addRelationship(next, source.evidenceType === 'knowledge' ? 'references' : 'correlation', objectId);
+    },
+  );
+}
+
+export function confirmHypothesis(state, { hypothesisId, confirmer, basis } = {}) {
+  const name = requiredText(confirmer, 'confirmer');
+  const reason = requiredText(basis, 'confirmation basis');
+  const hypothesis = state.hypotheses.find((item) => item.id === hypothesisId);
+  if (!hypothesis) {
+    throw new Error('hypothesis was not found');
+  }
+  if (hypothesis.status === 'Confirmed') {
+    return syncGaps(copy(state));
+  }
+  const passed = (state.plans || []).some(
+    (item) => item.hypothesisId === hypothesisId && item.validationStatus === 'Passed',
+  );
+  if (!passed) {
+    throw new Error('confirmation requires a passed validation');
+  }
+  return note(
+    state,
+    'confirmation',
+    'Confirm root cause',
+    'hypothesis_confirmed',
+    'A person confirmed the hypothesis. The problem stays open.',
+    (next) => {
+      const item = next.hypotheses.find((entry) => entry.id === hypothesisId);
+      item.status = 'Confirmed';
+      item.confirmer = name;
+      item.confirmationBasis = reason;
+      next.status = 'Investigation';
     },
   );
 }
@@ -177,6 +222,7 @@ export const ACTION_POLICY = {
   change_status: { level: 'L4', approval: true },
   customer_reply: { level: 'L4', approval: true },
   publish_knowledge: { level: 'L4', approval: true },
+  create_bug: { level: 'L3', approval: true },
 };
 
 export function stageAction(state, { actionType, target, summary } = {}) {
@@ -316,6 +362,20 @@ export function finishAction(state, { actionId, ok, resultRef } = {}) {
         knowledge.status = 'Published';
       }
     }
+    if (ok && action.actionType === 'create_bug' && /^[A-Z][A-Z0-9]+-\d+$/i.test(String(resultRef || ''))) {
+      const key = String(resultRef);
+      if (!next.evidence.some((item) => item.evidenceType === 'bug' && item.sourceObjectId === key)) {
+        next.evidence.push({
+          id: sequenceId('EV', next.evidence.length + 1),
+          evidenceType: 'bug',
+          sourceSystem: 'jira',
+          sourceObjectId: key,
+          summary: action.summary,
+          validationStatus: 'observed',
+        });
+      }
+      addRelationship(next, 'correlation', key);
+    }
   });
 }
 
@@ -354,23 +414,26 @@ export function createMemoryProblemStore() {
 }
 
 export function toResolution(state) {
+  const current = syncGaps(state);
   return {
     found: true,
     source: { kind: 'sql' },
     problem: {
-      id: state.id,
-      summary: state.summary,
-      status: state.status,
-      tickets: state.tickets,
-      steps: state.steps,
-      hypotheses: state.hypotheses,
-      evidence: state.evidence,
-      plans: state.plans,
-      actions: state.actions || [],
-      knowledge: state.knowledge || [],
-      tasks: state.tasks,
-      audit: state.audit,
-      recommendedActions: state.recommendedActions,
+      id: current.id,
+      summary: current.summary,
+      status: current.status,
+      tickets: current.tickets,
+      steps: current.steps,
+      hypotheses: current.hypotheses,
+      evidence: current.evidence,
+      plans: current.plans,
+      actions: current.actions || [],
+      knowledge: current.knowledge || [],
+      tasks: current.tasks,
+      audit: current.audit,
+      recommendedActions: current.recommendedActions,
+      gaps: current.gaps,
+      relationships: current.relationships,
     },
   };
 }
@@ -394,6 +457,8 @@ function blank(problemId, summary) {
     tasks: [],
     audit: [],
     recommendedActions: [],
+    gaps: [],
+    relationships: [],
   };
 }
 
@@ -417,7 +482,7 @@ function note(state, taskType, title, action, summary, mutate = () => {}) {
     taskId: task.id,
     summary,
   });
-  return next;
+  return syncGaps(next);
 }
 
 function evidenceByIds(state, ids) {
@@ -471,6 +536,80 @@ function copy(state) {
     knowledge: (state.knowledge || []).map((item) => ({ ...item })),
     tasks: state.tasks.map((item) => ({ ...item })),
     audit: state.audit.map((item) => ({ ...item })),
-    recommendedActions: [...state.recommendedActions],
+    recommendedActions: [...(state.recommendedActions || [])],
+    gaps: (state.gaps || []).map((item) => ({ ...item })),
+    relationships: (state.relationships || []).map((item) => ({ ...item })),
+  };
+}
+
+function provenance({ collectedAt, sourceLocator, permissionBasis }) {
+  return {
+    ...(collectedAt ? { collectedAt } : {}),
+    ...(sourceLocator ? { sourceLocator } : {}),
+    ...(permissionBasis ? { permissionBasis } : {}),
+  };
+}
+
+function addRelationship(state, relation, toId) {
+  if (!RELATIONSHIPS.has(relation)) {
+    throw new Error('relationship cannot be recorded as a cause');
+  }
+  if (state.relationships.some((item) => item.relation === relation && item.toId === toId)) {
+    return;
+  }
+  state.relationships.push({
+    id: sequenceId('REL', state.relationships.length + 1),
+    relation,
+    fromId: state.id,
+    toId,
+  });
+}
+
+function syncGaps(state) {
+  const next = copy(state);
+  const gaps = [
+    gap('GAP-link-ticket', 'link_ticket', next.tickets.length > 0, 'linkTicket'),
+    gap('GAP-collect-evidence', 'collect_evidence', next.evidence.length > 0, 'collectEvidence'),
+    gap(
+      'GAP-search-knowledge',
+      'search_knowledge',
+      next.evidence.some((item) => item.evidenceType === 'knowledge'),
+      'searchKnowledge',
+    ),
+    gap(
+      'GAP-check-bug',
+      'check_known_bug',
+      next.evidence.some((item) => item.evidenceType === 'bug') ||
+        (next.actions || []).some(
+          (item) =>
+            (item.actionType === 'link_bug' || item.actionType === 'create_bug') && item.status === 'Executed',
+        ),
+      'checkBug',
+    ),
+  ];
+  for (const hypothesis of next.hypotheses) {
+    const contradicted = (hypothesis.contradictingEvidenceIds || []).length > 0;
+    gaps.push(
+      gap(`GAP-contradict-${hypothesis.id}`, 'seek_contradiction', contradicted, 'seekContradiction', hypothesis.id),
+    );
+    if (hypothesis.status === 'Confirmed') {
+      gaps.push(gap(`GAP-confirm-${hypothesis.id}`, 'human_confirmation', true, 'humanConfirmation', hypothesis.id));
+    } else if (
+      (next.plans || []).some((item) => item.hypothesisId === hypothesis.id && item.validationStatus === 'Passed')
+    ) {
+      gaps.push(gap(`GAP-confirm-${hypothesis.id}`, 'human_confirmation', false, 'humanConfirmation', hypothesis.id));
+    }
+  }
+  next.gaps = gaps;
+  return next;
+}
+
+function gap(id, kind, filled, name, hypothesisId) {
+  return {
+    id,
+    kind,
+    status: filled ? 'Filled' : 'Open',
+    detail: `problem.gap.${name}.${filled ? 'filled' : 'open'}`,
+    ...(hypothesisId ? { hypothesisId } : {}),
   };
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { customerFromFacts, managementFromFacts } from './customerReport.js';
+import { customerFromFacts, managementFromFacts, reportersFromIssues } from './customerReport.js';
 
 const problems = [
   {
@@ -37,6 +37,49 @@ test('a breached SLA is a counted rule, not a probability', () => {
   assert.equal(report.knowledgeStatuses[0].status, 'Pending review');
   assert.equal(report.findings.at(-1).confirmed, 0);
   assert.doesNotMatch(serialized, /probability|%|\b0\.\d+/);
+});
+
+test('reporters stay separate from the queue and do not inherit its sla count', () => {
+  const issues = [
+    {
+      key: 'SD-1',
+      summary: 'Timeout',
+      priority: 'High',
+      project: 'Support',
+      reporter: { accountId: 'acct-1', name: 'Ada' },
+    },
+    {
+      key: 'SD-2',
+      summary: 'Login',
+      priority: 'Low',
+      project: 'Support',
+      reporter: { accountId: 'acct-2', name: 'Bao' },
+    },
+  ];
+  assert.deepEqual(
+    reportersFromIssues(issues).map((item) => [item.id, item.name, item.issues.length]),
+    [
+      ['acct-1', 'Ada', 1],
+      ['acct-2', 'Bao', 1],
+    ],
+  );
+  assert.deepEqual(reportersFromIssues([{ key: 'SD-3', summary: 'No reporter' }]), []);
+
+  const view = customerFromFacts({
+    customerId: 'acct-1',
+    name: 'Ada',
+    segment: 'customer.segmentReporter',
+    open: 1,
+    high: 1,
+    unassigned: null,
+    sla: null,
+    issues: [issues[0]],
+    problems: [{ ...problems[0], tickets: ['SD-1'] }],
+  });
+  assert.equal(view.customer.name, 'Ada');
+  assert.equal(view.customer.sla[0].basis, 'customer.basisSlaMissing');
+  assert.equal(view.customer.recentProblems[0].problemId, 'PRB-7');
+  assert.equal(JSON.stringify(view).includes('probability'), false);
 });
 
 test('a missing SLA field is omitted instead of shown as zero breaches', () => {

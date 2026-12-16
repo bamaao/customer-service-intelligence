@@ -31,12 +31,29 @@ export function normalizeIssue(issue) {
     description: adfToText(fields.description).trim(),
     issueType: fields.issuetype?.name ?? '',
     project: fields.project?.name ?? '',
+    ...(fields.reporter?.accountId
+      ? {
+          reporter: {
+            accountId: fields.reporter.accountId,
+            name: fields.reporter.displayName || fields.reporter.accountId,
+          },
+        }
+      : {}),
   };
 }
 
 export function normalizePages(body) {
   return (body?.results ?? [])
-    .map((item) => ({ title: item.content?.title || item.title || '' }))
+    .map((item) => {
+      const title = item.content?.title || item.title || '';
+      const id = item.content?.id ? String(item.content.id) : '';
+      const url = typeof item.url === 'string' ? item.url : '';
+      return {
+        title,
+        ...(id ? { id } : {}),
+        ...(url ? { url } : {}),
+      };
+    })
     .filter((item) => item.title);
 }
 
@@ -57,7 +74,7 @@ export function createJiraClient({
     },
     async search(jql, maxResults) {
       const response = await requestJira(
-        urlRoute`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&fields=summary,priority,status`,
+        urlRoute`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&fields=summary,priority,status,reporter`,
         { headers: { Accept: 'application/json' } },
       );
       const body = await readJson(response);
@@ -65,7 +82,7 @@ export function createJiraClient({
     },
     async issue(key) {
       const response = await requestJira(
-        urlRoute`/rest/api/3/issue/${key}?fields=summary,description,priority,status,issuetype,project`,
+        urlRoute`/rest/api/3/issue/${key}?fields=summary,description,priority,status,issuetype,project,reporter`,
         { headers: { Accept: 'application/json' } },
       );
       const body = await readJson(response);
@@ -147,6 +164,21 @@ export function createJiraClient({
       const body = await readJson(response);
       return { id: String(body?.id ?? '') };
     },
+    async createIssue({ projectKey, summary }) {
+      const response = await requestJira(urlRoute`/rest/api/3/issue`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            project: { key: projectKey },
+            summary,
+            issuetype: { name: 'Bug' },
+          },
+        }),
+      });
+      const body = await readJson(response);
+      return { id: String(body?.key ?? '') };
+    },
   };
 }
 
@@ -156,5 +188,6 @@ export function createActionWriter(jira) {
     addNote: ({ issueKey, body }) => jira.addComment(issueKey, body),
     changeStatus: ({ issueKey, status }) => jira.transition(issueKey, status),
     createDraft: (draft) => jira.createDraft(draft),
+    createBug: ({ projectKey, summary }) => jira.createIssue({ projectKey, summary }),
   };
 }

@@ -110,8 +110,11 @@ async fn customer_sla_states_a_rule() {
 async fn knowledge_pipeline_ends_at_hybrid_index() {
     let (status, body) = get_json("/v1/knowledge").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["metrics"][0]["value"], 2486);
-    assert_eq!(body["pipeline"].as_array().unwrap().len(), 5);
-    assert_eq!(body["pipeline"][4]["detail"], "BM25 / Vector / Graph");
-    assert_eq!(body["updates"][0]["status"], "Pending review");
+    assert_eq!(body["metrics"][0]["value"], 0);
+    assert_eq!(body["updates"].as_array().unwrap().len(), 0);
+    assert_eq!(body["pipeline"].as_array().unwrap().len(), 4);
+    assert!(body["pipeline"][3]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("not built in this container"));
 }

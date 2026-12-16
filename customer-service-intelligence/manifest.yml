@@ -35,11 +35,18 @@ modules:
     - key: sql-migration
       function: sqlMigration
       interval: hour
+  trigger:
+    - key: issue-created
+      function: issueCreated
+      events:
+        - avi:jira:created:issue
   function:
     - key: resolver
       handler: index.handler
     - key: sqlMigration
       handler: migration.runMigration
+    - key: issueCreated
+      handler: index.onIssueCreated
 resources:
   - key: main
     path: src/frontend/index.jsx

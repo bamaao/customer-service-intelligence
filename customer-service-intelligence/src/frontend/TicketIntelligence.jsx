@@ -80,6 +80,9 @@ const UnderstandingList = ({ items }) => {
           <Inline space="space.0" alignBlock="baseline">
             <Text weight="semibold">{`${text(item.label)}${text('common.labelSuffix')}`}</Text>
             <Text>{text(item.value)}</Text>
+            {item.basis ? (
+              <Text size="small" color="color.text.subtlest">{text(item.basis)}</Text>
+            ) : null}
           </Inline>
         </ListItem>
       ))}
@@ -98,6 +101,9 @@ const EvidenceList = ({ items }) => {
             <Text size="small" color="color.text.subtle">
               {text(item.detail)}
             </Text>
+            {item.locator ? (
+              <Text size="small" color="color.text.subtlest">{item.locator}</Text>
+            ) : null}
           </Stack>
         </ListItem>
       ))}
@@ -207,6 +213,24 @@ export const TicketIntelligence = ({ ticketKey }) => {
     <Stack space="space.300">
       {sampleBanner}
       <TicketHeader ticket={ticket} />
+      {data.source?.kind === 'jsm' ? (
+        <Button
+          appearance="primary"
+          onClick={() => {
+            invoke('openProblem', {
+              problemId: `PRB-${ticket.key}`,
+              ticketKey: ticket.key,
+              summary: ticket.summary,
+            }).then((result) => {
+              if (result?.found && result.source?.kind === 'sql') {
+                navigate(`/problem-resolution/PRB-${ticket.key}`);
+              }
+            });
+          }}
+        >
+          {text('ticket.startAnalysis')}
+        </Button>
+      ) : null}
 
       {sections.description ? (
         <Stack space="space.100">

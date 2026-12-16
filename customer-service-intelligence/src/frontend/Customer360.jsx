@@ -118,6 +118,26 @@ export const Customer360 = ({ customerId }) => {
     return <Spinner size="large" label={text('customer.loading')} />;
   }
 
+  if (!data.found && data.customers?.length) {
+    return (
+      <Stack space="space.200">
+        <Heading size="medium" as="h1">
+          {text('customer.reporters')}
+        </Heading>
+        <Text>{text('customer.reporterDirectory')}</Text>
+        <List type="unordered">
+          {data.customers.map((item) => (
+            <ListItem key={item.id}>
+              <Pressable onClick={() => navigate(`/customer-360/${encodeURIComponent(item.id)}`)}>
+                <Text color="color.link">{`${item.name} · ${item.open}`}</Text>
+              </Pressable>
+            </ListItem>
+          ))}
+        </List>
+      </Stack>
+    );
+  }
+
   if (!data.found) {
     return (
       <SectionMessage

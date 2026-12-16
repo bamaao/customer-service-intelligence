@@ -15,7 +15,8 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       if (problem.rows.length === 0) {
         return null;
       }
-      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge] = await Promise.all([
+      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations] =
+        await Promise.all([
         query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
         query(
           sql,
@@ -62,6 +63,26 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           'SELECT knowledge_id, title, status, source_action_id FROM knowledge_records WHERE problem_id = ? ORDER BY knowledge_id',
           problemId,
         ),
+        query(
+          sql,
+          'SELECT evidence_id, collected_at, source_locator, permission_basis FROM evidence_provenance WHERE problem_id = ? ORDER BY evidence_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT relationship_id, relation, from_id, to_id FROM problem_relationships WHERE problem_id = ? ORDER BY relationship_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT gap_id, kind, status, detail, hypothesis_id FROM investigation_gaps WHERE problem_id = ? ORDER BY gap_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT hypothesis_id, confirmer, basis FROM hypothesis_confirmations WHERE problem_id = ? ORDER BY hypothesis_id',
+          problemId,
+        ),
       ]);
       const row = problem.rows[0];
       return {
@@ -74,24 +95,35 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           status: item.status,
           ...(item.detail ? { detail: item.detail } : {}),
         })),
-        evidence: evidence.rows.map((item) => ({
-          id: item.evidence_id,
-          evidenceType: item.evidence_type,
-          sourceSystem: item.source_system,
-          sourceObjectId: item.source_object_id,
-          summary: item.summary,
-          validationStatus: item.validation_status,
-        })),
-        hypotheses: hypotheses.rows.map((item) => ({
-          id: item.hypothesis_id,
-          title: item.title,
-          status: item.status,
-          ...(item.likelihood ? { likelihood: item.likelihood } : {}),
-          supportingEvidenceIds: linkedIds(links.rows, item.hypothesis_id, 'supporting'),
-          contradictingEvidenceIds: linkedIds(links.rows, item.hypothesis_id, 'contradicting'),
-          supporting: item.supporting,
-          ...(item.contradicting ? { contradicting: item.contradicting } : {}),
-        })),
+        evidence: evidence.rows.map((item) => {
+          const origin = provenance.rows.find((row) => row.evidence_id === item.evidence_id);
+          return {
+            id: item.evidence_id,
+            evidenceType: item.evidence_type,
+            sourceSystem: item.source_system,
+            sourceObjectId: item.source_object_id,
+            summary: item.summary,
+            validationStatus: item.validation_status,
+            ...(origin?.collected_at ? { collectedAt: origin.collected_at } : {}),
+            ...(origin?.source_locator ? { sourceLocator: origin.source_locator } : {}),
+            ...(origin?.permission_basis ? { permissionBasis: origin.permission_basis } : {}),
+          };
+        }),
+        hypotheses: hypotheses.rows.map((item) => {
+          const confirmation = confirmations.rows.find((row) => row.hypothesis_id === item.hypothesis_id);
+          return {
+            id: item.hypothesis_id,
+            title: item.title,
+            status: item.status,
+            ...(item.likelihood ? { likelihood: item.likelihood } : {}),
+            supportingEvidenceIds: linkedIds(links.rows, item.hypothesis_id, 'supporting'),
+            contradictingEvidenceIds: linkedIds(links.rows, item.hypothesis_id, 'contradicting'),
+            supporting: item.supporting,
+            ...(item.contradicting ? { contradicting: item.contradicting } : {}),
+            ...(confirmation?.confirmer ? { confirmer: confirmation.confirmer } : {}),
+            ...(confirmation?.basis ? { confirmationBasis: confirmation.basis } : {}),
+          };
+        }),
         plans: plans.rows.map((item) => ({
           id: item.plan_id,
           hypothesisId: item.hypothesis_id,
@@ -130,6 +162,19 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           summary: item.summary,
         })),
         recommendedActions: [],
+        relationships: relationships.rows.map((item) => ({
+          id: item.relationship_id,
+          relation: item.relation,
+          fromId: item.from_id,
+          toId: item.to_id,
+        })),
+        gaps: gaps.rows.map((item) => ({
+          id: item.gap_id,
+          kind: item.kind,
+          status: item.status,
+          detail: item.detail,
+          ...(item.hypothesis_id ? { hypothesisId: item.hypothesis_id } : {}),
+        })),
       };
     },
     async save(state) {
@@ -145,6 +190,10 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM problem_actions WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM knowledge_records WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM investigation_audits WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM evidence_provenance WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM problem_relationships WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM investigation_gaps WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM hypothesis_confirmations WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
       await query(
         sql,
@@ -184,6 +233,17 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.summary,
           item.validationStatus,
         );
+        if (item.collectedAt || item.sourceLocator || item.permissionBasis) {
+          await query(
+            sql,
+            'INSERT INTO evidence_provenance (problem_id, evidence_id, collected_at, source_locator, permission_basis) VALUES (?, ?, ?, ?, ?)',
+            problemId,
+            item.id,
+            item.collectedAt ?? null,
+            item.sourceLocator ?? null,
+            item.permissionBasis ?? null,
+          );
+        }
       }
       for (const item of state.hypotheses) {
         await query(
@@ -197,6 +257,16 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.supporting,
           item.contradicting ?? null,
         );
+        if (item.confirmer) {
+          await query(
+            sql,
+            'INSERT INTO hypothesis_confirmations (problem_id, hypothesis_id, confirmer, basis) VALUES (?, ?, ?, ?)',
+            problemId,
+            item.id,
+            item.confirmer,
+            item.confirmationBasis ?? '',
+          );
+        }
         for (const evidenceId of item.supportingEvidenceIds || []) {
           await query(
             sql,
@@ -267,6 +337,29 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.status,
           item.idempotencyKey,
           item.dependsOnTaskId,
+        );
+      }
+      for (const item of state.relationships || []) {
+        await query(
+          sql,
+          'INSERT INTO problem_relationships (problem_id, relationship_id, relation, from_id, to_id) VALUES (?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.relation,
+          item.fromId,
+          item.toId,
+        );
+      }
+      for (const item of state.gaps || []) {
+        await query(
+          sql,
+          'INSERT INTO investigation_gaps (problem_id, gap_id, kind, status, detail, hypothesis_id) VALUES (?, ?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.kind,
+          item.status,
+          item.detail,
+          item.hypothesisId ?? null,
         );
       }
       for (const item of state.audit) {

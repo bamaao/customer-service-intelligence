@@ -103,6 +103,42 @@ export const CREATE_RESOLUTION_PLANS = `CREATE TABLE IF NOT EXISTS resolution_pl
   PRIMARY KEY (problem_id, plan_id)
 )`;
 
+export const CREATE_PROVENANCE = `CREATE TABLE IF NOT EXISTS evidence_provenance (
+  problem_id VARCHAR(64) NOT NULL,
+  evidence_id VARCHAR(64) NOT NULL,
+  collected_at VARCHAR(64) NULL,
+  source_locator VARCHAR(500) NULL,
+  permission_basis VARCHAR(64) NULL,
+  PRIMARY KEY (problem_id, evidence_id)
+)`;
+
+export const CREATE_RELATIONSHIPS = `CREATE TABLE IF NOT EXISTS problem_relationships (
+  problem_id VARCHAR(64) NOT NULL,
+  relationship_id VARCHAR(64) NOT NULL,
+  relation VARCHAR(64) NOT NULL,
+  from_id VARCHAR(64) NOT NULL,
+  to_id VARCHAR(200) NOT NULL,
+  PRIMARY KEY (problem_id, relationship_id)
+)`;
+
+export const CREATE_GAPS = `CREATE TABLE IF NOT EXISTS investigation_gaps (
+  problem_id VARCHAR(64) NOT NULL,
+  gap_id VARCHAR(64) NOT NULL,
+  kind VARCHAR(64) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  detail VARCHAR(500) NOT NULL,
+  hypothesis_id VARCHAR(64) NULL,
+  PRIMARY KEY (problem_id, gap_id)
+)`;
+
+export const CREATE_CONFIRMATIONS = `CREATE TABLE IF NOT EXISTS hypothesis_confirmations (
+  problem_id VARCHAR(64) NOT NULL,
+  hypothesis_id VARCHAR(64) NOT NULL,
+  confirmer VARCHAR(200) NOT NULL,
+  basis VARCHAR(2000) NOT NULL,
+  PRIMARY KEY (problem_id, hypothesis_id)
+)`;
+
 const runner = migrationRunner
   .enqueue('v001_create_problems', CREATE_PROBLEMS)
   .enqueue('v002_create_problem_tickets', CREATE_PROBLEM_TICKETS)
@@ -114,7 +150,11 @@ const runner = migrationRunner
   .enqueue('v008_create_hypothesis_evidence', CREATE_HYPOTHESIS_EVIDENCE)
   .enqueue('v009_create_resolution_plans', CREATE_RESOLUTION_PLANS)
   .enqueue('v010_create_problem_actions', CREATE_ACTIONS)
-  .enqueue('v011_create_knowledge_records', CREATE_KNOWLEDGE);
+  .enqueue('v011_create_knowledge_records', CREATE_KNOWLEDGE)
+  .enqueue('v012_create_evidence_provenance', CREATE_PROVENANCE)
+  .enqueue('v013_create_problem_relationships', CREATE_RELATIONSHIPS)
+  .enqueue('v014_create_investigation_gaps', CREATE_GAPS)
+  .enqueue('v015_create_hypothesis_confirmations', CREATE_CONFIRMATIONS);
 
 export const applyMigrations = () => runner.run();
 

@@ -1,3 +1,5 @@
+import { emptyKnowledge } from './wikiCorpus.js';
+
 const workspaceTickets = [
   {
     key: 'JSM-1024',
@@ -228,43 +230,7 @@ export const getProblemResolution = (problemId = 'PRB-00128') => {
   return { found: true, problem: shell };
 };
 
-export const getKnowledgeIntelligence = () => ({
-  metrics: [
-    { key: 'entries', label: 'Knowledge entries', value: 2486 },
-    { key: 'review', label: 'Pending review', value: 18 },
-    { key: 'refresh', label: 'Needs update', value: 32 },
-  ],
-  pipeline: [
-    { name: 'Source Documents', detail: 'Jira / Confluence / Bitbucket' },
-    { name: 'Knowledge Compilation', detail: 'Parse documents and extract entities' },
-    { name: 'Claim & Evidence Extraction', detail: 'Extract claims and evidence' },
-    { name: 'Ontology & Relationship', detail: 'Build knowledge relationships' },
-    { name: 'Hybrid Indexing', detail: 'BM25 / Vector / Graph' },
-  ],
-  updates: [
-    {
-      title: 'API Timeout Troubleshooting',
-      source: 'PRB-00128',
-      sourceKind: 'problem',
-      status: 'Pending review',
-      tone: 'warning',
-    },
-    {
-      title: 'Payment Gateway Known Issues',
-      source: 'BUG-321',
-      sourceKind: 'text',
-      status: 'Published',
-      tone: 'success',
-    },
-    {
-      title: 'Authentication Failure Guide',
-      source: 'JSM-1025',
-      sourceKind: 'ticket',
-      status: 'Pending compilation',
-      tone: 'neutral',
-    },
-  ],
-});
+export const getKnowledgeIntelligence = () => emptyKnowledge('jsm_not_connected');
 
 export const getIncidentIntelligence = () => ({
   metrics: [

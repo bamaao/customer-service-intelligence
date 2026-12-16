@@ -609,68 +609,42 @@ pub fn knowledge() -> Knowledge {
     Knowledge {
         metrics: vec![
             Metric {
-                key: text("entries"),
-                label: text("Knowledge entries"),
-                value: 2486,
+                key: text("raw"),
+                label: text("Raw documents"),
+                value: 0,
                 tone: None,
             },
             Metric {
-                key: text("review"),
-                label: text("Pending review"),
-                value: 18,
+                key: text("pages"),
+                label: text("Wiki pages"),
+                value: 0,
                 tone: None,
             },
             Metric {
-                key: text("refresh"),
-                label: text("Needs update"),
-                value: 32,
+                key: text("links"),
+                label: text("Links"),
+                value: 0,
                 tone: None,
             },
         ],
         pipeline: vec![
             PipelineStep {
-                name: text("Source Documents"),
-                detail: text("Jira / Confluence / Bitbucket"),
+                name: text("Raw documents"),
+                detail: text("not compiled"),
             },
             PipelineStep {
-                name: text("Knowledge Compilation"),
-                detail: text("Parse documents and extract entities"),
+                name: text("Wiki pages"),
+                detail: text("not compiled"),
             },
             PipelineStep {
-                name: text("Claim & Evidence Extraction"),
-                detail: text("Extract claims and evidence"),
+                name: text("Links"),
+                detail: text("not compiled"),
             },
             PipelineStep {
-                name: text("Ontology & Relationship"),
-                detail: text("Build knowledge relationships"),
-            },
-            PipelineStep {
-                name: text("Hybrid Indexing"),
-                detail: text("BM25 / Vector / Graph"),
+                name: text("Hybrid index"),
+                detail: text("BM25, TF-IDF, and link graph are not built in this container"),
             },
         ],
-        updates: vec![
-            KnowledgeUpdate {
-                title: text("API Timeout Troubleshooting"),
-                source: text("PRB-00128"),
-                source_kind: text("problem"),
-                status: text("Pending review"),
-                tone: text("warning"),
-            },
-            KnowledgeUpdate {
-                title: text("Payment Gateway Known Issues"),
-                source: text("BUG-321"),
-                source_kind: text("text"),
-                status: text("Published"),
-                tone: text("success"),
-            },
-            KnowledgeUpdate {
-                title: text("Authentication Failure Guide"),
-                source: text("JSM-1025"),
-                source_kind: text("ticket"),
-                status: text("Pending compilation"),
-                tone: text("neutral"),
-            },
-        ],
+        updates: vec![],
     }
 }

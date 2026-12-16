@@ -26,6 +26,8 @@ export const AgentWorkspace = () => {
   const [groups, setGroups] = useState(null);
   const [indexes, setIndexes] = useState(null);
   const [notice, setNotice] = useState('');
+  const [wikiHits, setWikiHits] = useState([]);
+  const [wikiNote, setWikiNote] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -55,6 +57,14 @@ export const AgentWorkspace = () => {
   };
 
   const search = () => {
+    setWikiHits([]);
+    setWikiNote('');
+    if (query.trim()) {
+      invoke('searchWiki', { query }).then((result) => {
+        setWikiHits(result?.hits || []);
+        setWikiNote(result?.compiled ? '' : result?.source?.reason || 'no_corpus');
+      });
+    }
     const id = problemId.trim();
     if (!id) {
       return;
@@ -82,6 +92,8 @@ export const AgentWorkspace = () => {
   const groupedHits = groups
     ? ['keyword', 'vector', 'graph'].map((kind) => ({ kind, hits: groups[kind] || [] }))
     : null;
+  const wikiReasonKey = wikiNote ? `knowledge.reason.${wikiNote}` : '';
+  const wikiReason = wikiReasonKey && text(wikiReasonKey) !== wikiReasonKey ? text(wikiReasonKey) : wikiNote;
 
   return (
     <Stack space="space.300">
@@ -148,6 +160,23 @@ export const AgentWorkspace = () => {
             </ListItem>
           ))}
         </List>
+      ) : null}
+      {wikiHits.length || wikiNote ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h3">
+            {text('workspace.indexName.wiki')}
+          </Heading>
+          {wikiNote ? <Text>{wikiReason}</Text> : null}
+          {wikiHits.length ? (
+            <List type="unordered">
+              {wikiHits.map((hit) => (
+                <ListItem key={hit.pageId}>
+                  <Text>{`${hit.title} — ${hit.summary}`}</Text>
+                </ListItem>
+              ))}
+            </List>
+          ) : null}
+        </Stack>
       ) : null}
       <Stack space="space.100">
         <Heading size="small" as="h2">

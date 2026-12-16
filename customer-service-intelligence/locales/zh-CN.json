@@ -82,7 +82,12 @@
     "noUnderstanding": "还没有问题理解",
     "noUnderstandingBody": "这张工单尚未生成问题理解、关联证据和分析结论。",
     "description": "问题描述",
-    "understanding": "AI 问题理解",
+    "understanding": "从工单文本提取的观察",
+    "symptom": "症状",
+    "version": "版本",
+    "error": "错误",
+    "environment": "环境",
+    "observedText": "来自工单原文，不是结论",
     "evidence": "关联证据",
     "conclusion": "AI 分析结论",
     "viewRelated": "查看关联问题",
@@ -102,7 +107,8 @@
     "evidenceKind": {
       "bug": "Bug",
       "incident": "事件",
-      "pull_request": "拉取请求"
+      "pull_request": "拉取请求",
+      "knowledge": "知识页面"
     },
     "sourceObject": "来源编号",
     "evidenceSummary": "观察到的内容",
@@ -138,7 +144,8 @@
       "confluence_draft": "Confluence 草稿",
       "change_status": "更改状态",
       "customer_reply": "客户回复",
-      "publish_knowledge": "发布知识"
+      "publish_knowledge": "发布知识",
+      "create_bug": "创建 Bug"
     },
     "actionTarget": {
       "jsm_note": "工单编号",
@@ -146,8 +153,49 @@
       "confluence_draft": "空间标识",
       "change_status": "工单|状态",
       "customer_reply": "工单编号",
-      "publish_knowledge": "知识编号"
+      "publish_knowledge": "知识编号",
+      "create_bug": "项目标识"
     },
+    "duplicateBug": "已有相似 Bug：{keys}。请关联它，而不是再创建一个。",
+    "bugSummaryRequired": "Bug 说明里没有足够的词来查重，因此没有创建。",
+    "gaps": "证据缺口",
+    "relationships": "关联",
+    "relationItem": "{relation}：{to}",
+    "relation": {
+      "reported_as": "报告为",
+      "correlation": "相关",
+      "references": "引用"
+    },
+    "gap": {
+      "linkTicket": {
+        "open": "还没有关联工单。",
+        "filled": "已经关联工单。"
+      },
+      "collectEvidence": {
+        "open": "还没有证据。",
+        "filled": "已经记录证据。证据不是根因。"
+      },
+      "searchKnowledge": {
+        "open": "还没有知识页面证据。",
+        "filled": "已经记录知识页面。"
+      },
+      "checkBug": {
+        "open": "还没有检查已知 Bug。",
+        "filled": "已经记录或关联 Bug。这不是根因。"
+      },
+      "seekContradiction": {
+        "open": "这个假设还没有反向证据。",
+        "filled": "这个假设已经有反向证据。"
+      },
+      "humanConfirmation": {
+        "open": "验证已通过。需要有人确认根因。",
+        "filled": "已有人确认这个假设。问题仍未关闭。"
+      }
+    },
+    "confirmer": "确认人",
+    "confirmationBasis": "确认依据",
+    "confirm": "确认根因",
+    "confirmedBy": "由 {name} 确认。依据：{basis}",
     "result": {
       "held": "没有向客户发送通知。",
       "permission_denied": "当前用户不能执行这次写入。",
@@ -196,6 +244,9 @@
     },
     "serviceDesk": "服务台",
     "segmentQueue": "当前可见的服务台队列",
+    "segmentReporter": "工单报告人",
+    "reporters": "报告人",
+    "reporterDirectory": "队列工单带有报告人时，按报告人分开。没有报告人的工单不会被编成客户。",
     "planVisible": "当前用户能读取的工单",
     "metricOpen": "未关闭工单",
     "metricHigh": "高优先级",
@@ -244,8 +295,31 @@
     "source": "来源",
     "status": "状态",
     "pipeline": "知识加工流水线",
-    "updates": "最近知识更新",
-    "empty": "最近没有知识更新。"
+    "updates": "这次编译出的页面",
+    "empty": "没有编译出页面。",
+    "metricRaw": "原文",
+    "metricPages": "Wiki 页面",
+    "metricLinks": "双向链接",
+    "compiled": "已按原文编译",
+    "notCompiled": "尚未编译",
+    "indexLive": "这次编译使用 BM25、TF-IDF 和链接图。没有神经网络嵌入。",
+    "notCompiledBody": "没有可编译的调查记录。这一页不显示样例条目。",
+    "stepRaw": "原文",
+    "stepCompile": "编译页面",
+    "stepLinks": "链接",
+    "stepIndex": "检索索引",
+    "stepCount": "{count}",
+    "stepIndexLive": "BM25、TF-IDF、链接图",
+    "stepNotRun": "没有运行",
+    "pageActive": "已编译",
+    "searchTitle": "在已编译页面里搜索",
+    "query": "搜索词",
+    "search": "搜索",
+    "reason": {
+      "jsm_not_connected": "应用还没有安装，没有可搜索的编译结果。",
+      "permission_denied": "这个账号不能读取队列，没有编译知识。",
+      "no_corpus": "没有可编译的调查记录。"
+    }
   },
   "relationship": {
     "title": "页面之间的关系",
@@ -259,7 +333,7 @@
     "engine": "问题关联 → 根因分析 → 解决方案 → 验证"
   },
   "workspace": {
-    "entry": "打开一个问题后，到调查记录里继续。搜索只读取那份记录，不会另存一份。",
+    "entry": "这是调查入口和检索表单，不是会自行执行任务的 Agent。打开问题后到调查记录里继续。搜索读取该记录里的关键字、词哈希和字符串包含，并检索已编译 Wiki。",
     "problemId": "问题编号",
     "ticketKey": "工单编号",
     "query": "搜索证据",
@@ -278,13 +352,15 @@
     "sources": "证据来源",
     "indexName": {
       "keyword": "关键字",
-      "vector": "向量",
-      "graph": "图"
+      "vector": "词哈希",
+      "graph": "字符串包含",
+      "wiki": "Wiki"
     },
     "index": {
       "keyword": "关键字索引，在应用里直接检索",
-      "vector": "向量索引。调查保存时写入对象存储，搜索从这份对象读回。",
-      "graph": "图索引。调查保存时写入对象存储，搜索沿已保存的边走一跳。"
+      "vector": "词哈希向量。保存调查时把词映射到 64 维后算余弦，不是神经网络嵌入。",
+      "graph": "字符串包含关系。搜索沿已保存的边走一跳，不是从 Wiki 双向链接解析出来的图。",
+      "wiki": "已编译 Wiki。BM25、TF-IDF 和链接图，没有神经网络嵌入。"
     },
     "storage": {
       "adapter": "可替换",
@@ -454,6 +530,7 @@
   "Record validation result": "记录验证结果",
   "Proposed": "待验证",
   "Under Investigation": "调查中",
+  "Confirmed": "已确认",
   "Not Started": "未开始",
   "Passed": "已通过",
   "Failed": "未通过",

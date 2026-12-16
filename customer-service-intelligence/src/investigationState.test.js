@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  confirmHypothesis,
   decideAction,
   finishAction,
   linkTicket,
@@ -151,4 +152,101 @@ test('high-risk writes wait for approval and knowledge is published only from re
   assert.equal(published.knowledge[0].status, 'Published');
   assert.equal(published.hypotheses[0].status, 'Under Investigation');
   assert.equal(published.status, 'Investigation');
+});
+
+test('evidence gaps and relationships follow observations and never become causes', () => {
+  const opened = openProblem(null, { problemId: 'PRB-7', summary: 'Timeouts' });
+  assert.equal(opened.gaps.find((gap) => gap.id === 'GAP-link-ticket').status, 'Open');
+  assert.deepEqual(opened.relationships, []);
+
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'Timeouts', ticketKey: 'SD-1' });
+  state = linkTicket(state, 'SD-1');
+  state = recordEvidence(state, {
+    evidenceType: 'bug',
+    sourceObjectId: 'BUG-1',
+    summary: 'Pool change',
+    collectedAt: '2026-12-16T10:00:00.000Z',
+    permissionBasis: 'acting_user',
+    sourceLocator: 'BUG-1',
+  });
+  state = recordEvidence(state, {
+    evidenceType: 'knowledge',
+    sourceObjectId: 'page:99',
+    summary: 'Timeout runbook',
+  });
+
+  assert.equal(state.gaps.find((gap) => gap.id === 'GAP-link-ticket').status, 'Filled');
+  assert.equal(state.gaps.find((gap) => gap.id === 'GAP-collect-evidence').status, 'Filled');
+  assert.equal(state.gaps.find((gap) => gap.id === 'GAP-check-bug').status, 'Filled');
+  assert.equal(state.gaps.find((gap) => gap.id === 'GAP-search-knowledge').status, 'Filled');
+  assert.equal(state.evidence[0].collectedAt, '2026-12-16T10:00:00.000Z');
+  assert.equal(state.evidence[0].permissionBasis, 'acting_user');
+  assert.equal(state.evidence[0].sourceLocator, 'BUG-1');
+  assert.deepEqual(
+    state.relationships.map((item) => [item.relation, item.toId]),
+    [
+      ['reported_as', 'SD-1'],
+      ['correlation', 'BUG-1'],
+      ['references', 'page:99'],
+    ],
+  );
+  assert.equal(JSON.stringify(state.relationships).includes('caused_by'), false);
+
+  const proposed = proposeHypothesis(state, {
+    title: 'Pool exhaustion',
+    supportingEvidenceIds: ['EV-0001'],
+  });
+  assert.equal(proposed.gaps.find((gap) => gap.kind === 'seek_contradiction').status, 'Open');
+  const compared = proposeHypothesis(state, {
+    title: 'Pool exhaustion',
+    supportingEvidenceIds: ['EV-0001'],
+    contradictingEvidenceIds: ['EV-0002'],
+  });
+  assert.equal(compared.gaps.find((gap) => gap.kind === 'seek_contradiction').status, 'Filled');
+});
+
+test('only a person can confirm a hypothesis after validation passes', () => {
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'Timeouts', ticketKey: 'SD-1' });
+  state = recordEvidence(state, { evidenceType: 'bug', sourceObjectId: 'BUG-1', summary: 'Pool change' });
+  state = proposeHypothesis(state, {
+    title: 'Pool exhaustion',
+    supportingEvidenceIds: ['EV-0001'],
+  });
+  state = proposeSolution(state, {
+    hypothesisId: 'HYP-0001',
+    summary: 'Restore the limit',
+    validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+  });
+
+  assert.throws(
+    () => confirmHypothesis(state, { hypothesisId: 'HYP-0001', confirmer: 'Ada', basis: 'The rate dropped.' }),
+    /passed validation/,
+  );
+  const failed = recordValidation(state, { planId: 'PLN-0001', result: 'Failed' });
+  assert.equal(failed.gaps.some((gap) => gap.kind === 'human_confirmation'), false);
+  assert.equal(failed.hypotheses[0].status, 'Proposed');
+
+  const passed = recordValidation(state, { planId: 'PLN-0001', result: 'Passed' });
+  assert.equal(passed.hypotheses[0].status, 'Proposed');
+  assert.equal(passed.gaps.find((gap) => gap.kind === 'human_confirmation').status, 'Open');
+  const confirmed = confirmHypothesis(passed, {
+    hypothesisId: 'HYP-0001',
+    confirmer: 'Ada',
+    basis: 'Timeout rate stayed under 1% for 30 minutes.',
+  });
+  const again = confirmHypothesis(confirmed, {
+    hypothesisId: 'HYP-0001',
+    confirmer: 'Ada',
+    basis: 'Timeout rate stayed under 1% for 30 minutes.',
+  });
+
+  assert.equal(confirmed.hypotheses[0].status, 'Confirmed');
+  assert.equal(confirmed.hypotheses[0].confirmer, 'Ada');
+  assert.equal(confirmed.hypotheses[0].confirmationBasis, 'Timeout rate stayed under 1% for 30 minutes.');
+  assert.equal(confirmed.status, 'Investigation');
+  assert.equal(confirmed.gaps.find((gap) => gap.kind === 'human_confirmation').status, 'Filled');
+  assert.equal(again.audit.length, confirmed.audit.length);
+  assert.equal(recordDiagnostic(confirmed).hypotheses[0].status, 'Confirmed');
+  assert.equal(submitReview(confirmed).hypotheses[0].status, 'Confirmed');
+  assert.equal(JSON.stringify(confirmed.relationships).includes('caused_by'), false);
 });

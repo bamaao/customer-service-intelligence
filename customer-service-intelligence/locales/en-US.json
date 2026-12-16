@@ -82,7 +82,12 @@
     "noUnderstanding": "No problem understanding yet",
     "noUnderstandingBody": "This ticket does not yet have problem understanding, related evidence, or an analysis conclusion.",
     "description": "Problem description",
-    "understanding": "AI problem understanding",
+    "understanding": "Observations from the ticket text",
+    "symptom": "Symptom",
+    "version": "Version",
+    "error": "Error",
+    "environment": "Environment",
+    "observedText": "Taken from the ticket text, not a conclusion",
     "evidence": "Related evidence",
     "conclusion": "AI analysis conclusion",
     "viewRelated": "View related problem",
@@ -102,7 +107,8 @@
     "evidenceKind": {
       "bug": "Bug",
       "incident": "Incident",
-      "pull_request": "Pull request"
+      "pull_request": "Pull request",
+      "knowledge": "Knowledge page"
     },
     "sourceObject": "Source id",
     "evidenceSummary": "What was observed",
@@ -138,7 +144,8 @@
       "confluence_draft": "Confluence draft",
       "change_status": "Change status",
       "customer_reply": "Customer reply",
-      "publish_knowledge": "Publish knowledge"
+      "publish_knowledge": "Publish knowledge",
+      "create_bug": "Create bug"
     },
     "actionTarget": {
       "jsm_note": "Ticket key",
@@ -146,8 +153,49 @@
       "confluence_draft": "Space key",
       "change_status": "Ticket|Status",
       "customer_reply": "Ticket key",
-      "publish_knowledge": "Knowledge id"
+      "publish_knowledge": "Knowledge id",
+      "create_bug": "Project key"
     },
+    "duplicateBug": "A similar bug already exists: {keys}. Link it instead of creating another.",
+    "bugSummaryRequired": "The bug summary does not have enough words to check for duplicates, so nothing was created.",
+    "gaps": "Evidence gaps",
+    "relationships": "Relationships",
+    "relationItem": "{relation}: {to}",
+    "relation": {
+      "reported_as": "Reported as",
+      "correlation": "Correlation",
+      "references": "References"
+    },
+    "gap": {
+      "linkTicket": {
+        "open": "No ticket is linked yet.",
+        "filled": "A ticket is linked."
+      },
+      "collectEvidence": {
+        "open": "No evidence is recorded yet.",
+        "filled": "Evidence is recorded. It is not a root cause."
+      },
+      "searchKnowledge": {
+        "open": "No knowledge page is recorded yet.",
+        "filled": "A knowledge page is recorded."
+      },
+      "checkBug": {
+        "open": "No known bug has been checked yet.",
+        "filled": "A bug is recorded or linked. It is not a root cause."
+      },
+      "seekContradiction": {
+        "open": "This hypothesis has no contradicting evidence yet.",
+        "filled": "This hypothesis has contradicting evidence."
+      },
+      "humanConfirmation": {
+        "open": "Validation passed. A person still has to confirm the root cause.",
+        "filled": "A person confirmed this hypothesis. The problem stays open."
+      }
+    },
+    "confirmer": "Confirmer",
+    "confirmationBasis": "Confirmation basis",
+    "confirm": "Confirm root cause",
+    "confirmedBy": "Confirmed by {name}. Basis: {basis}",
     "result": {
       "held": "No customer notification was sent.",
       "permission_denied": "The signed-in user cannot perform this write.",
@@ -196,6 +244,9 @@
     },
     "serviceDesk": "Service desk",
     "segmentQueue": "Visible service desk queue",
+    "segmentReporter": "Ticket reporter",
+    "reporters": "Reporters",
+    "reporterDirectory": "Tickets with a reporter are separated by reporter. Tickets without a reporter are not turned into a customer.",
     "planVisible": "Tickets the signed-in user can read",
     "metricOpen": "Open tickets",
     "metricHigh": "High priority",
@@ -244,8 +295,31 @@
     "source": "Source",
     "status": "Status",
     "pipeline": "Knowledge pipeline",
-    "updates": "Recent knowledge updates",
-    "empty": "No recent knowledge updates."
+    "updates": "Pages compiled this time",
+    "empty": "No pages were compiled.",
+    "metricRaw": "Raw documents",
+    "metricPages": "Wiki pages",
+    "metricLinks": "Bidirectional links",
+    "compiled": "Compiled from source records",
+    "notCompiled": "Not compiled",
+    "indexLive": "This compile uses BM25, TF-IDF, and a link graph. There is no neural embedder.",
+    "notCompiledBody": "There are no investigation records to compile. This page does not show sample entries.",
+    "stepRaw": "Raw documents",
+    "stepCompile": "Compiled pages",
+    "stepLinks": "Links",
+    "stepIndex": "Retrieval index",
+    "stepCount": "{count}",
+    "stepIndexLive": "BM25, TF-IDF, link graph",
+    "stepNotRun": "Not run",
+    "pageActive": "Compiled",
+    "searchTitle": "Search compiled pages",
+    "query": "Query",
+    "search": "Search",
+    "reason": {
+      "jsm_not_connected": "The app is not installed, so there is no compiled wiki to search.",
+      "permission_denied": "This account cannot read the queue, so knowledge was not compiled.",
+      "no_corpus": "There are no investigation records to compile."
+    }
   },
   "relationship": {
     "title": "How the pages relate",
@@ -259,7 +333,7 @@
     "engine": "Problem correlation → root-cause analysis → solution → validation"
   },
   "workspace": {
-    "entry": "Open a problem to continue in the investigation record. Search reads that record and does not save a second copy.",
+    "entry": "This is a form for opening an investigation and searching. It is not an agent that runs tasks on its own. Search reads keyword, term-hash, and string-contains hits from that record, and it also searches the compiled wiki.",
     "problemId": "Problem id",
     "ticketKey": "Ticket key",
     "query": "Search evidence",
@@ -278,13 +352,15 @@
     "sources": "Evidence sources",
     "indexName": {
       "keyword": "Keyword",
-      "vector": "Vector",
-      "graph": "Graph"
+      "vector": "Term hash",
+      "graph": "String contains",
+      "wiki": "Wiki"
     },
     "index": {
       "keyword": "Keyword index, searched in the app",
-      "vector": "Vector index. Saved to object storage when an investigation is stored, then read back on search.",
-      "graph": "Graph index. Saved to object storage when an investigation is stored. Search walks the stored edges one hop."
+      "vector": "Term-hash vector. Tokens are mapped into 64 bins and compared with cosine. This is not a neural embedding.",
+      "graph": "String-contains edges. Search walks one stored hop. This graph is not parsed from wiki links.",
+      "wiki": "Compiled wiki. BM25, TF-IDF, and a link graph. There is no neural embedder."
     },
     "storage": {
       "adapter": "Replaceable",
@@ -347,6 +423,7 @@
       "component": "Component"
     }
   },
+  "Confirmed": "Confirmed",
   "placeholder": {
     "back": "Back to workspace"
   }

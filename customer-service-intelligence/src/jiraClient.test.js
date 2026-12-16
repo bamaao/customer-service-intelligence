@@ -62,6 +62,7 @@ test('jira client reads queue counts, issues, and confluence as the user', async
   const issue = await client.issue('SD-3');
   assert.equal(issue.description, 'Cannot sign in');
   assert.equal(issue.project, 'Support');
+  assert.equal(issue.reporter, undefined);
   const pages = await client.confluence('type = page AND text ~ "login"', 5);
   assert.deepEqual(pages, [{ title: 'Sign-in runbook' }]);
   assert.equal(calls[0].options.method, 'POST');
@@ -112,12 +113,32 @@ test('writes a bug link, a ticket comment, a transition, and a confluence draft'
   assert.match(calls.at(-1).body, /"status":"draft"/);
 });
 
-test('document text is flattened', () => {
-  assert.equal(
-    normalizeIssue({
-      key: 'SD-1',
-      fields: { description: { type: 'doc', content: [{ type: 'text', text: 'Plain' }] } },
-    }).description,
-    'Plain',
-  );
+test('document text is flattened and a reporter is kept when present', () => {
+  const issue = normalizeIssue({
+    key: 'SD-1',
+    fields: {
+      description: { type: 'doc', content: [{ type: 'text', text: 'Plain' }] },
+      reporter: { accountId: 'acct-1', displayName: 'Ada' },
+    },
+  });
+  assert.equal(issue.description, 'Plain');
+  assert.deepEqual(issue.reporter, { accountId: 'acct-1', name: 'Ada' });
+});
+
+test('creating a bug posts one issue and returns its key', async () => {
+  const calls = [];
+  const client = createJiraClient({
+    route,
+    requestJira: async (url, options) => {
+      calls.push({ url: String(url), method: options?.method, body: options?.body });
+      return response(201, { key: 'BUG-9' });
+    },
+    requestConfluence: async () => response(500, {}),
+  });
+
+  assert.equal((await client.createIssue({ projectKey: 'SUP', summary: 'Pool exhaustion' })).id, 'BUG-9');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].url, '/rest/api/3/issue');
+  assert.match(calls[0].body, /"name":"Bug"/);
+  assert.match(calls[0].body, /Pool exhaustion/);
 });

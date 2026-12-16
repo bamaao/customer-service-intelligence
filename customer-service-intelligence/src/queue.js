@@ -28,6 +28,40 @@ export function similarJql(key, summary) {
   return `text ~ "${escapePhrase(terms.join(' '))}" AND key != ${key} ORDER BY updated DESC`;
 }
 
+export function bugJql(summary) {
+  const terms = searchTerms(summary);
+  if (terms.length === 0) {
+    return null;
+  }
+  return `issuetype = Bug AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
+}
+
+export function observeTicket({ summary = '', description = '' } = {}) {
+  const observations = [];
+  const symptom = String(summary || '').trim();
+  if (symptom) {
+    observations.push({ label: 'ticket.symptom', value: symptom, basis: 'ticket.observedText' });
+  }
+  const text = `${summary || ''}\n${description || ''}`;
+  const version = text.match(/(?:^|[^\d.])v?(\d+\.\d+\.\d+)(?!\d)/i);
+  if (version) {
+    observations.push({ label: 'ticket.version', value: version[1], basis: 'ticket.observedText' });
+  }
+  const http = text.match(/\bHTTP\s*([45]\d{2})\b/i) || text.match(/\b([45]\d{2})\b/);
+  if (http) {
+    observations.push({ label: 'ticket.error', value: http[1], basis: 'ticket.observedText' });
+  }
+  const environment = text.match(/\b(production|staging|prod|stage)\b/i);
+  if (environment) {
+    observations.push({
+      label: 'ticket.environment',
+      value: environment[1].toLowerCase(),
+      basis: 'ticket.observedText',
+    });
+  }
+  return observations;
+}
+
 export function confluenceCql(summary) {
   const terms = searchTerms(summary);
   if (terms.length === 0) {
@@ -88,12 +122,15 @@ export function buildLiveTicket({ issue, similar, pages }) {
     evidence.push({
       title: 'ticket.similarTickets',
       detail: similar.map((item) => `${item.key} · ${item.summary}`).join(' · '),
+      locator: similar.map((item) => item.key).join(', '),
     });
   }
   if (pages.length > 0) {
+    const locators = pages.map((page) => page.url || (page.id ? `page:${page.id}` : '')).filter(Boolean);
     evidence.push({
       title: 'ticket.confluencePages',
       detail: pages.map((page) => page.title).filter(Boolean).join(' · '),
+      ...(locators.length ? { locator: locators.join(' · ') } : {}),
     });
   }
   const context = [
@@ -109,7 +146,7 @@ export function buildLiveTicket({ issue, similar, pages }) {
       ...(issue.priority ? { priority: issue.priority } : {}),
       context,
       description: issue.description ?? '',
-      understanding: [],
+      understanding: observeTicket(issue),
       evidence,
     },
   };
