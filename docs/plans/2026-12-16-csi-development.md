@@ -55,9 +55,11 @@ Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。
 
 应用名称是 Customer Service Intelligence，个人开发者空间同名。`development` 先以 2.0.0 部署成功，随后才把 `services` 写入清单。镜像 `20261216.1` 是 `linux/amd64`，进程用户 `1000:1000`，`GET /health` 返回 200，标签不是 `latest`。带服务的部署是 3.0.0，并确认了主版本升级。服务 key 与容器 key 都是 `csi`，之后不能自行改名或删除。
 
-### 5. Phase 1：客服智能基础
+### 5. Phase 1：客服智能基础（进行中）
 
 接通授权范围内的 JSM 工单、相似工单和 Confluence 检索。工作台数字改为队列统计，不再用手写样例冒充实时数据。补上权限过滤和基础审计。JSM 工单面板仍用 UI Kit。
+
+应用还没有安装到 Jira 站点。权限边界已经接上：没有安装时，JSM 队列、相似工单和 Confluence 检索都拒绝，原因是 `jsm_not_connected`；已经安装但没有显式授权时拒绝，原因是 `permission_denied`。拒绝不会调用外部读取。工作台仍显示样例数字，`source.kind` 为 `sample`，页面上有样例说明。每次工作台读取带一条 `read_workspace` 审计，结果是 `denied` 或 `allowed`。容器里的工作台快照标明 `sample_snapshot`。真实队列统计、相似工单、Confluence 检索和 JSM 工单面板等安装到站点后再接。
 
 ### 6. Phase 2：问题解决引擎
 

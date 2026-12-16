@@ -33,10 +33,18 @@ pub struct Insight {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DataSource {
+    pub kind: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub metrics: Vec<Metric>,
     pub tickets: Vec<WorkspaceTicket>,
     pub insight: Insight,
+    pub source: DataSource,
 }
 
 #[derive(Clone, Serialize)]
@@ -283,6 +291,10 @@ pub fn workspace() -> Workspace {
                 "Eight tickets in the last 24 hours show similar API timeout symptoms and may share one product component.",
             ),
             suggestion: text("Start problem correlation"),
+        },
+        source: DataSource {
+            kind: text("sample"),
+            reason: text("sample_snapshot"),
         },
     }
 }

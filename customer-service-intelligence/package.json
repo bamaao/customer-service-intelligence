@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Customer Service Intelligence Forge app, UI Kit",
   "scripts": {
-    "test": "node --test src/readModel.test.js"
+    "test": "node --test src/access.test.js src/readModel.test.js"
   },
   "dependencies": {
     "@forge/api": "8.6.1",

@@ -135,6 +135,7 @@ export const ServiceWorkspace = () => {
   const metrics = Array.isArray(data.metrics) ? data.metrics : [];
   const tickets = Array.isArray(data.tickets) ? data.tickets : [];
   const insight = data.insight;
+  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
 
   return (
     <Stack space="space.300">
@@ -144,6 +145,12 @@ export const ServiceWorkspace = () => {
         </Heading>
         <Lozenge appearance="success">{text('nav.serviceWorkspace')}</Lozenge>
       </Inline>
+
+      {sampleNotice ? (
+        <SectionMessage appearance="information" title={text('workspace.sampleTitle')}>
+          <Text>{text(`workspace.sample.${sampleNotice}`)}</Text>
+        </SectionMessage>
+      ) : null}
 
       <Inline shouldWrap space="space.200" alignBlock="start">
         {metrics.map((metric) => (

@@ -28,6 +28,8 @@ async fn workspace_keeps_queue_counts_as_records() {
     assert_eq!(body["metrics"][1]["label"], "High priority");
     assert_eq!(body["metrics"][1]["value"], 16);
     assert_eq!(body["tickets"][0]["key"], "JSM-1024");
+    assert_eq!(body["source"]["kind"], "sample");
+    assert_eq!(body["source"]["reason"], "sample_snapshot");
 }
 
 #[tokio::test]

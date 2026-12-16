@@ -41,6 +41,12 @@
     "customerIssue": "客户问题",
     "priority": "优先级",
     "status": "状态",
+    "sampleTitle": "样例数据",
+    "sample": {
+      "jsm_not_connected": "这些数字是样例。安装到 Jira 站点之后，这里才会显示队列统计。",
+      "permission_denied": "这些数字是样例。当前账号需要 JSM 队列的读取权限。",
+      "sample_snapshot": "这些数字来自服务里的样例快照。"
+    },
     "overview": "工作概览",
     "empty": "当前没有待处理工单。",
     "alert": "智能分析提醒",

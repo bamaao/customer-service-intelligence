@@ -41,6 +41,12 @@
     "customerIssue": "Customer issue",
     "priority": "Priority",
     "status": "Status",
+    "sampleTitle": "Sample data",
+    "sample": {
+      "jsm_not_connected": "These figures are sample data. Install the app on a Jira site before they can show the queue.",
+      "permission_denied": "These figures are sample data. This account needs permission to read the JSM queue.",
+      "sample_snapshot": "These figures are sample data from the service snapshot."
+    },
     "overview": "Work overview",
     "empty": "No open tickets.",
     "alert": "Analysis alert",

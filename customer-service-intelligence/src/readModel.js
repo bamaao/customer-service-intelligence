@@ -1,3 +1,5 @@
+import { auditRecord, authorize } from './access.js';
+
 export const SERVICE_KEY = 'csi';
 
 const CONTAINER_UNAVAILABLE = new Set([
@@ -12,10 +14,15 @@ function containerUnavailable(error) {
   return String(error?.message ?? '').includes('__forge_fetch__');
 }
 
-export function createReadHandlers({ invokeService, sampleData }) {
+export function createReadHandlers({
+  invokeService,
+  sampleData,
+  now = () => new Date().toISOString(),
+  jsm,
+} = {}) {
   return {
-    getServiceWorkspace: () =>
-      read('/v1/workspace', invokeService, () => sampleData.getServiceWorkspace()),
+    getServiceWorkspace: (request) =>
+      readWorkspace(request?.context, { invokeService, sampleData, now, jsm }),
     getTicketIntelligence: ({ payload } = {}) =>
       read(
         `/v1/tickets/${encodeURIComponent(payload?.ticketKey || 'JSM-1024')}`,
@@ -36,6 +43,28 @@ export function createReadHandlers({ invokeService, sampleData }) {
       ),
     getKnowledgeIntelligence: () =>
       read('/v1/knowledge', invokeService, () => sampleData.getKnowledgeIntelligence()),
+  };
+}
+
+async function readWorkspace(context, { invokeService, sampleData, now, jsm }) {
+  const decision = authorize(context, 'jsm.queue');
+  const audit = [auditRecord({ action: 'read_workspace', decision, at: now() })];
+  if (!decision.allowed) {
+    const body = await read('/v1/workspace', invokeService, () => sampleData.getServiceWorkspace());
+    return {
+      ...body,
+      source: { kind: 'sample', reason: decision.reason },
+      audit,
+    };
+  }
+  if (typeof jsm?.readQueue !== 'function') {
+    throw new Error('jsm queue reader is not configured');
+  }
+  const body = await jsm.readQueue();
+  return {
+    ...body,
+    source: { kind: 'jsm' },
+    audit,
   };
 }
 

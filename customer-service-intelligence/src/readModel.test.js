@@ -18,7 +18,26 @@ function unavailable(name = 'INVALID_CONTAINER_SERVICE_ERR') {
 }
 
 function handlersWith(invokeService) {
-  return createReadHandlers({ invokeService, sampleData });
+  return createReadHandlers({
+    invokeService,
+    sampleData,
+    now: () => '2026-12-16T10:00:00.000Z',
+  });
+}
+
+function labeledSampleWorkspace() {
+  return {
+    ...sampleData.getServiceWorkspace(),
+    source: { kind: 'sample', reason: 'jsm_not_connected' },
+    audit: [
+      {
+        action: 'read_workspace',
+        outcome: 'denied',
+        reason: 'jsm_not_connected',
+        at: '2026-12-16T10:00:00.000Z',
+      },
+    ],
+  };
 }
 
 test('container read is forwarded with the service key and returned unchanged', async () => {
@@ -38,7 +57,10 @@ test('container read is forwarded with the service key and returned unchanged', 
   assert.equal(call.serviceKey, SERVICE_KEY);
   assert.equal(SERVICE_KEY, 'csi');
   assert.deepEqual(call.options, { method: 'GET', path: '/v1/workspace' });
-  assert.equal(workspace, serviceWorkspace);
+  assert.deepEqual(workspace.metrics, serviceWorkspace.metrics);
+  assert.deepEqual(workspace.tickets, serviceWorkspace.tickets);
+  assert.deepEqual(workspace.insight, serviceWorkspace.insight);
+  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'jsm_not_connected' });
 });
 
 test('each resolver keeps its container path', async () => {
@@ -68,7 +90,7 @@ test('missing container returns the same sample read model', async () => {
     throw unavailable();
   });
 
-  assert.deepEqual(await handlers.getServiceWorkspace(), sampleData.getServiceWorkspace());
+  assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
   assert.deepEqual(
     await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } }),
     sampleData.getTicketIntelligence('JSM-1024'),
@@ -98,7 +120,7 @@ test('forge api not ready also keeps the sample read model', async () => {
     throw unavailable('API_NOT_READY_ERR');
   });
 
-  assert.deepEqual(await handlers.getServiceWorkspace(), sampleData.getServiceWorkspace());
+  assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
 });
 
 test('a container http error is not replaced by sample data', async () => {
@@ -121,7 +143,7 @@ test('unexpected container failures are not replaced by sample data', async () =
 
 test('installed invokeService outside Forge keeps the sample read model', async () => {
   const handlers = handlersWith(invokeService);
-  assert.deepEqual(await handlers.getServiceWorkspace(), sampleData.getServiceWorkspace());
+  assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
 });
 
 test('resolver entry returns the sample when the container is absent', async () => {
@@ -143,6 +165,158 @@ test('pages call resolvers and do not request the container', async () => {
     const source = await readFile(path.join(frontend, name), 'utf8');
     assert.doesNotMatch(source, /invokeService/);
     assert.doesNotMatch(source, /\/v1\//);
+  }
+});
+
+const fixedNow = () => '2026-12-16T10:00:00.000Z';
+const installed = { id: 'install-1' };
+
+function counted(reader) {
+  let calls = 0;
+  return {
+    calls: () => calls,
+    readQueue: async () => {
+      calls += 1;
+      return reader();
+    },
+  };
+}
+
+test('workspace without an installation stays sample and does not call jsm', async () => {
+  const jsm = counted(() => ({ metrics: [{ key: 'open', value: 3 }] }));
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw unavailable();
+    },
+    sampleData,
+    now: fixedNow,
+    jsm,
+  });
+
+  const workspace = await handlers.getServiceWorkspace();
+
+  assert.equal(jsm.calls(), 0);
+  assert.deepEqual(workspace.metrics, sampleData.getServiceWorkspace().metrics);
+  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'jsm_not_connected' });
+  assert.deepEqual(workspace.audit, [
+    {
+      action: 'read_workspace',
+      outcome: 'denied',
+      reason: 'jsm_not_connected',
+      at: '2026-12-16T10:00:00.000Z',
+    },
+  ]);
+});
+
+test('installed caller without a queue grant keeps the sample label', async () => {
+  const jsm = counted(() => ({ metrics: [{ key: 'open', value: 3 }] }));
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw unavailable();
+    },
+    sampleData,
+    now: fixedNow,
+    jsm,
+  });
+
+  const workspace = await handlers.getServiceWorkspace({
+    context: { installation: installed },
+  });
+
+  assert.equal(jsm.calls(), 0);
+  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'permission_denied' });
+  assert.equal(workspace.audit[0].outcome, 'denied');
+  assert.equal(workspace.audit[0].reason, 'permission_denied');
+});
+
+test('a container that claims a live queue is relabeled while unauthorized', async () => {
+  const handlers = createReadHandlers({
+    invokeService: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        metrics: [{ key: 'open', value: 9 }],
+        tickets: [],
+        source: { kind: 'jsm', reason: 'queue' },
+      }),
+    }),
+    sampleData,
+    now: fixedNow,
+  });
+
+  const workspace = await handlers.getServiceWorkspace();
+
+  assert.equal(workspace.metrics[0].value, 9);
+  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'jsm_not_connected' });
+  assert.equal(workspace.audit[0].outcome, 'denied');
+});
+
+test('an authorized queue read uses jsm and records the allow', async () => {
+  const jsm = counted(() => ({
+    metrics: [{ key: 'open', value: 3 }],
+    tickets: [],
+  }));
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container should not supply an authorized queue');
+    },
+    sampleData,
+    now: fixedNow,
+    jsm,
+  });
+
+  const workspace = await handlers.getServiceWorkspace({
+    context: { installation: installed, access: { 'jsm.queue': true } },
+  });
+
+  assert.equal(jsm.calls(), 1);
+  assert.equal(workspace.metrics[0].value, 3);
+  assert.deepEqual(workspace.source, { kind: 'jsm' });
+  assert.deepEqual(workspace.audit, [
+    {
+      action: 'read_workspace',
+      outcome: 'allowed',
+      at: '2026-12-16T10:00:00.000Z',
+    },
+  ]);
+});
+
+test('an authorized queue failure is not replaced by sample data', async () => {
+  const handlers = createReadHandlers({
+    invokeService: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => sampleData.getServiceWorkspace(),
+    }),
+    sampleData,
+    now: fixedNow,
+    jsm: {
+      readQueue: async () => {
+        throw new Error('queue failed');
+      },
+    },
+  });
+
+  await assert.rejects(
+    handlers.getServiceWorkspace({
+      context: { installation: installed, access: { 'jsm.queue': true } },
+    }),
+    /queue failed/,
+  );
+});
+
+test('workspace page labels sample figures', async () => {
+  const source = await readFile(path.join(root, 'frontend', 'ServiceWorkspace.jsx'), 'utf8');
+  assert.match(source, /source\?\.kind === 'sample'/);
+  assert.match(source, /workspace\.sampleTitle/);
+});
+
+test('workspace sample notice is translated', async () => {
+  for (const locale of ['en-US.json', 'zh-CN.json']) {
+    const messages = JSON.parse(await readFile(path.join(root, '..', 'locales', locale), 'utf8'));
+    assert.equal(typeof messages.workspace.sampleTitle, 'string');
+    assert.equal(typeof messages.workspace.sample.jsm_not_connected, 'string');
+    assert.equal(typeof messages.workspace.sample.permission_denied, 'string');
   }
 });
 
