@@ -36,7 +36,7 @@
     "analytics": "Analytics & Reports",
     "analyticsDescription": "Ticket trends, SLA, repeat problems, and resolution outcomes are shown here.",
     "agentWorkspace": "Agent Workspace",
-    "agentWorkspaceDescription": "Natural-language ticket queries, continued investigation, and approval requests happen here.",
+    "agentWorkspaceDescription": "Start or resume an investigation. This page does not keep the only copy of that state.",
     "couldNotOpen": "Could not open page navigation",
     "unavailable": "Page navigation is unavailable",
     "opening": "Opening workspace"
@@ -257,6 +257,39 @@
     "next": "Next step",
     "engineTitle": "Problem Resolution Engine",
     "engine": "Problem correlation → root-cause analysis → solution → validation"
+  },
+  "workspace": {
+    "entry": "Open a problem to continue in the investigation record. Search reads that record and does not save a second copy.",
+    "problemId": "Problem id",
+    "ticketKey": "Ticket key",
+    "query": "Search evidence",
+    "open": "Open investigation",
+    "search": "Search",
+    "sampleTitle": "Sample boundary",
+    "sample": {
+      "jsm_not_connected": "The app is not installed, so this page did not write an investigation.",
+      "permission_denied": "This account cannot read the queue, so this page did not write an investigation."
+    },
+    "hit": "{source}: {title} {status}",
+    "indexes": "Retrieval indexes",
+    "sources": "Evidence sources",
+    "index": {
+      "keyword": "Keyword index, attached in the app",
+      "vector": "Vector index, not stored in Forge SQL",
+      "graph": "Graph index, not stored in Forge SQL"
+    },
+    "storage": {
+      "adapter": "Replaceable",
+      "external": "External"
+    },
+    "source": {
+      "jsm_ticket": "JSM ticket",
+      "confluence_page": "Confluence page",
+      "incident": "Incident",
+      "bug": "Bug",
+      "pull_request": "Pull request",
+      "hypothesis": "Hypothesis"
+    }
   },
   "placeholder": {
     "back": "Back to workspace"

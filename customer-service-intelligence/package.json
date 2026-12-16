@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Customer Service Intelligence Forge app, UI Kit",
   "scripts": {
-    "test": "node --test src/access.test.js src/queue.test.js src/jiraClient.test.js src/ticketView.test.js src/investigationState.test.js src/problemSql.test.js src/customerReport.test.js src/readModel.test.js"
+    "test": "node --test src/access.test.js src/queue.test.js src/jiraClient.test.js src/ticketView.test.js src/investigationState.test.js src/problemSql.test.js src/customerReport.test.js src/retrievalIndex.test.js src/readModel.test.js"
   },
   "dependencies": {
     "@forge/api": "8.6.1",

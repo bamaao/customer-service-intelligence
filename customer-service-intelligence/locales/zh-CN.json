@@ -36,7 +36,7 @@
     "analytics": "分析与报告",
     "analyticsDescription": "工单趋势、SLA、重复问题和解决效果会在这一页查看。",
     "agentWorkspace": "坐席工作台",
-    "agentWorkspaceDescription": "用自然语言查询工单、继续调查和提交审批会在这一页进行。",
+    "agentWorkspaceDescription": "从这里开始或继续调查。这一页不保存那份调查的唯一状态。",
     "couldNotOpen": "无法打开页面导航",
     "unavailable": "页面导航不可用",
     "opening": "正在打开工作台"
@@ -257,6 +257,39 @@
     "next": "下一环节",
     "engineTitle": "问题解决引擎",
     "engine": "问题关联 → 根因分析 → 解决方案 → 验证"
+  },
+  "workspace": {
+    "entry": "打开一个问题后，到调查记录里继续。搜索只读取那份记录，不会另存一份。",
+    "problemId": "问题编号",
+    "ticketKey": "工单编号",
+    "query": "搜索证据",
+    "open": "打开调查",
+    "search": "搜索",
+    "sampleTitle": "样例边界",
+    "sample": {
+      "jsm_not_connected": "应用还没有安装，这一页没有写入调查。",
+      "permission_denied": "这个账号不能读取队列，这一页没有写入调查。"
+    },
+    "hit": "{source}：{title} {status}",
+    "indexes": "检索索引",
+    "sources": "证据来源",
+    "index": {
+      "keyword": "关键字索引，接在应用里",
+      "vector": "向量索引，不放在 Forge SQL",
+      "graph": "图索引，不放在 Forge SQL"
+    },
+    "storage": {
+      "adapter": "可替换",
+      "external": "外部"
+    },
+    "source": {
+      "jsm_ticket": "JSM 工单",
+      "confluence_page": "Confluence 页面",
+      "incident": "事件",
+      "bug": "Bug",
+      "pull_request": "拉取请求",
+      "hypothesis": "假设"
+    }
   },
   "placeholder": {
     "back": "返回工作台"

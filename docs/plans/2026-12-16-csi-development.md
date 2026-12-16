@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.1.0，服务 key 是 `csi`。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.2.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -87,6 +87,8 @@ development 已部署 6.0.0。主版本升级来自新增 `write:jira-work` 和 
 
 Analytics 占位页改为这份管理报告。development 已部署 6.1.0。`npm test` 47 项通过。
 
-### 10. Phase 6：平台扩展
+### 10. Phase 6：平台扩展（已完成）
 
-Domain Pack、更多数据源和可替换的检索索引。向量和图不绑死在 Forge SQL 上。Agent Workspace 只作为调查入口，不保存唯一状态。
+客服领域包声明证据来源和三种检索方式。关键字索引用可替换适配器，在已保存的 Problem 上搜索工单、证据和假设。向量索引和图索引标记为外部存储，不建 Forge SQL 表，也没有接入实现。Agent Workspace 可以打开调查并搜索这份记录；搜索不另存一份状态，打开后进入问题解决页。未安装时不写入。
+
+development 已部署 6.2.0。`npm test` 49 项通过。

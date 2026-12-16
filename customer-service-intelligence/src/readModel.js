@@ -16,6 +16,8 @@ import {
   toResolution,
 } from './investigationState.js';
 import { customerFromFacts, managementFromFacts } from './customerReport.js';
+import { customerServicePack, indexCatalog } from './domainPack.js';
+import { createRetrievalIndex, documentsFromProblem } from './retrievalIndex.js';
 import { buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
 
 export const SERVICE_KEY = 'csi';
@@ -65,6 +67,12 @@ export function createReadHandlers({
       readCustomer(request?.context, request?.payload, { invokeService, sampleData, jira, problemStore }),
     getManagementReport: (request) =>
       readReport(request?.context, { invokeService, sampleData, jira, problemStore }),
+    getDomainPack: () => ({
+      id: customerServicePack.id,
+      evidenceSources: customerServicePack.evidenceSources,
+      indexes: indexCatalog(),
+    }),
+    searchProblemEvidence: (request) => searchEvidence(request, { problemStore }),
     getKnowledgeIntelligence: () =>
       read('/v1/knowledge', invokeService, () => sampleData.getKnowledgeIntelligence()),
   };
@@ -221,6 +229,33 @@ async function collectedSearch({ allowed, reason, query, read, action, at }) {
     }
     throw error;
   }
+}
+
+async function searchEvidence(request, { problemStore }) {
+  const problemId = request?.payload?.problemId;
+  const decision = authorize(request?.context, 'jsm.queue');
+  const indexes = indexCatalog();
+  if (!decision.allowed) {
+    return { found: false, problemId, source: { kind: 'sample', reason: decision.reason }, hits: [], indexes };
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const state = await problemStore.read(problemId);
+  if (!state) {
+    return { found: false, problemId, source: { kind: 'keyword' }, hits: [], indexes };
+  }
+  const index = createRetrievalIndex('keyword', documentsFromProblem(state));
+  return {
+    found: true,
+    problemId,
+    source: { kind: 'keyword' },
+    hits: index.search(request.payload.query),
+    indexes,
+  };
 }
 
 async function readCustomer(context, payload, { invokeService, sampleData, jira, problemStore }) {

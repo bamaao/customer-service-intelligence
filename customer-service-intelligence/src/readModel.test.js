@@ -610,6 +610,51 @@ test('an approved bug link is written once and a draft stays unpublished', async
   assert.equal(loaded.problem.status, 'Investigation');
 });
 
+test('workspace search reads the stored problem and does not save another copy', async () => {
+  let saves = 0;
+  const problemStore = createMemoryProblemStore();
+  const save = problemStore.save.bind(problemStore);
+  problemStore.save = async (state) => {
+    saves += 1;
+    return save(state);
+  };
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: 'Timeouts',
+    status: 'Investigation',
+    tickets: ['SD-1'],
+    steps: [],
+    hypotheses: [{ id: 'HYP-0001', title: 'Pool exhaustion', status: 'Under Investigation', supporting: 'Pool timeout' }],
+    evidence: [{ id: 'EV-1', evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Pool timeout' }],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore,
+  });
+  const found = await handlers.searchProblemEvidence({
+    context: { installation: installed },
+    payload: { problemId: 'PRB-7', query: 'pool timeout' },
+  });
+  const denied = await handlers.searchProblemEvidence({
+    payload: { problemId: 'PRB-7', query: 'pool timeout' },
+  });
+
+  assert.equal(saves, 1);
+  assert.deepEqual(found.hits.map((hit) => hit.id), ['EV-1', 'HYP-0001']);
+  assert.equal(found.indexes.find((item) => item.kind === 'vector').storage, 'external');
+  assert.equal(denied.source.kind, 'sample');
+  assert.equal(denied.hits.length, 0);
+});
+
 test('an uninstalled site does not write a problem', async () => {
   let writes = 0;
   const handlers = createReadHandlers({
