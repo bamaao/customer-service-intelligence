@@ -170,6 +170,172 @@ export function recordValidation(state, { planId, result } = {}) {
   );
 }
 
+export const ACTION_POLICY = {
+  confluence_draft: { level: 'L2', approval: false },
+  link_bug: { level: 'L3', approval: true },
+  jsm_note: { level: 'L3', approval: true },
+  change_status: { level: 'L4', approval: true },
+  customer_reply: { level: 'L4', approval: true },
+  publish_knowledge: { level: 'L4', approval: true },
+};
+
+export function stageAction(state, { actionType, target, summary } = {}) {
+  const policy = ACTION_POLICY[actionType];
+  if (!policy) {
+    throw new Error('action is not allowed');
+  }
+  const objectId = requiredText(target, 'action target');
+  const text = requiredText(summary, 'action summary');
+  if ((actionType === 'link_bug' || actionType === 'change_status') && !objectId.includes('|')) {
+    throw new Error('action target must include both objects');
+  }
+  if (actionType === 'publish_knowledge') {
+    const knowledge = (state.knowledge || []).find((item) => item.id === objectId);
+    if (!knowledge || knowledge.status !== 'Pending review') {
+      throw new Error('knowledge must be pending review before publication');
+    }
+  }
+  const key = `${state.id}:${actionType}:${objectId}`;
+  const existing = (state.actions || []).find((item) => item.idempotencyKey === key);
+  if (existing) {
+    if (existing.status === 'Failed' && policy.approval) {
+      const next = note(
+        state,
+        'action',
+        'Request controlled action',
+        'action_reopened',
+        'Reopened a failed action for approval.',
+        (draft) => {
+          const action = draft.actions.find((item) => item.id === existing.id);
+          action.status = 'AwaitingApproval';
+          action.resultRef = null;
+          draft.status = 'AwaitingApproval';
+        },
+      );
+      return { state: next, execute: false, action: next.actions.find((item) => item.id === existing.id) };
+    }
+    if (existing.status === 'Failed') {
+      return { state: copy(state), execute: true, action: existing };
+    }
+    return { state: copy(state), execute: false, action: existing };
+  }
+  const next = note(
+    state,
+    'action',
+    'Request controlled action',
+    'action_requested',
+    policy.approval
+      ? 'Requested an action that waits for approval.'
+      : 'Requested a draft action.',
+    (draft) => {
+      draft.actions.push({
+        id: sequenceId('ACT', draft.actions.length + 1),
+        actionType,
+        riskLevel: policy.level,
+        target: objectId,
+        summary: text,
+        status: policy.approval ? 'AwaitingApproval' : 'Ready',
+        idempotencyKey: key,
+        resultRef: null,
+      });
+      if (policy.approval) {
+        draft.status = 'AwaitingApproval';
+      }
+    },
+  );
+  return { state: next, execute: !policy.approval, action: next.actions.at(-1) };
+}
+
+export function decideAction(state, { actionId, decision } = {}) {
+  const current = (state.actions || []).find((item) => item.id === actionId);
+  if (!current) {
+    throw new Error('action was not found');
+  }
+  if (current.status === 'Executed' || current.status === 'Rejected') {
+    return { state: copy(state), execute: false, action: current };
+  }
+  if (current.status !== 'AwaitingApproval') {
+    throw new Error('action is not awaiting approval');
+  }
+  if (decision === 'rejected') {
+    const next = note(
+      state,
+      'approval',
+      'Decide action approval',
+      'action_rejected',
+      'Rejected the action. No external write was made.',
+      (draft) => {
+        draft.actions.find((item) => item.id === actionId).status = 'Rejected';
+        draft.status = 'Investigation';
+      },
+    );
+    return { state: next, execute: false, action: next.actions.find((item) => item.id === actionId) };
+  }
+  if (decision !== 'approved') {
+    throw new Error('approval decision must be approved or rejected');
+  }
+  const next = note(
+    state,
+    'approval',
+    'Decide action approval',
+    'action_approved',
+    'Approved the action for one execution.',
+    (draft) => {
+      draft.actions.find((item) => item.id === actionId).status = 'Ready';
+    },
+  );
+  return { state: next, execute: true, action: next.actions.find((item) => item.id === actionId) };
+}
+
+export function finishAction(state, { actionId, ok, resultRef } = {}) {
+  const summary =
+    resultRef === 'held'
+      ? 'Approved the customer reply. No customer notification was sent.'
+      : ok
+        ? 'Executed the action once.'
+        : 'The action failed and was not left as done.';
+  return note(state, 'action_result', 'Record action result', ok ? 'action_executed' : 'action_failed', summary, (next) => {
+    const action = next.actions.find((item) => item.id === actionId);
+    action.status = ok ? 'Executed' : 'Failed';
+    action.resultRef = resultRef || null;
+    next.status = 'Investigation';
+    if (!ok) {
+      return;
+    }
+    if (action.actionType === 'confluence_draft') {
+      next.knowledge.push({
+        id: sequenceId('KNW', next.knowledge.length + 1),
+        title: action.summary,
+        status: 'Pending compilation',
+        sourceActionId: action.id,
+      });
+    }
+    if (action.actionType === 'publish_knowledge') {
+      const knowledge = next.knowledge.find((item) => item.id === action.target);
+      if (knowledge) {
+        knowledge.status = 'Published';
+      }
+    }
+  });
+}
+
+export function submitKnowledgeReview(state, { knowledgeId } = {}) {
+  const current = (state.knowledge || []).find((item) => item.id === knowledgeId);
+  if (!current || current.status !== 'Pending compilation') {
+    throw new Error('knowledge is not pending compilation');
+  }
+  return note(
+    state,
+    'knowledge',
+    'Submit knowledge for review',
+    'knowledge_review_requested',
+    'Moved knowledge to pending review. It is not published.',
+    (next) => {
+      next.knowledge.find((item) => item.id === knowledgeId).status = 'Pending review';
+    },
+  );
+}
+
 export function createMemoryProblemStore() {
   const records = new Map();
   return {
@@ -197,6 +363,8 @@ export function toResolution(state) {
       hypotheses: state.hypotheses,
       evidence: state.evidence,
       plans: state.plans,
+      actions: state.actions || [],
+      knowledge: state.knowledge || [],
       tasks: state.tasks,
       audit: state.audit,
       recommendedActions: state.recommendedActions,
@@ -218,6 +386,8 @@ function blank(problemId, summary) {
     hypotheses: [],
     evidence: [],
     plans: [],
+    actions: [],
+    knowledge: [],
     tasks: [],
     audit: [],
     recommendedActions: [],
@@ -294,6 +464,8 @@ function copy(state) {
     })),
     evidence: state.evidence.map((item) => ({ ...item })),
     plans: (state.plans || []).map((item) => ({ ...item })),
+    actions: (state.actions || []).map((item) => ({ ...item })),
+    knowledge: (state.knowledge || []).map((item) => ({ ...item })),
     tasks: state.tasks.map((item) => ({ ...item })),
     audit: state.audit.map((item) => ({ ...item })),
     recommendedActions: [...state.recommendedActions],

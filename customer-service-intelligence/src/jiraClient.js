@@ -79,5 +79,82 @@ export function createJiraClient({
       const body = await readJson(response);
       return normalizePages(body);
     },
+    async linkIssues(outwardKey, inwardKey) {
+      const response = await requestJira(urlRoute`/rest/api/3/issueLink`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: { name: 'Relates' },
+          inwardIssue: { key: inwardKey },
+          outwardIssue: { key: outwardKey },
+        }),
+      });
+      if (!response.ok) {
+        throw productError(response);
+      }
+      return { id: `${outwardKey}|${inwardKey}` };
+    },
+    async addComment(issueKey, text) {
+      const response = await requestJira(urlRoute`/rest/api/3/issue/${issueKey}/comment`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          body: {
+            type: 'doc',
+            version: 1,
+            content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+          },
+        }),
+      });
+      const body = await readJson(response);
+      return { id: String(body?.id ?? issueKey) };
+    },
+    async transition(issueKey, statusName) {
+      const listed = await requestJira(urlRoute`/rest/api/3/issue/${issueKey}/transitions`, {
+        headers: { Accept: 'application/json' },
+      });
+      const body = await readJson(listed);
+      const wanted = statusName.toLowerCase();
+      const match = (body?.transitions ?? []).find(
+        (item) => item.name?.toLowerCase() === wanted || item.to?.name?.toLowerCase() === wanted,
+      );
+      if (!match) {
+        throw productError({ status: 404 });
+      }
+      const response = await requestJira(urlRoute`/rest/api/3/issue/${issueKey}/transitions`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transition: { id: match.id } }),
+      });
+      if (!response.ok) {
+        throw productError(response);
+      }
+      return { id: String(match.id) };
+    },
+    async createDraft({ spaceKey, title }) {
+      const safe = String(title).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      const response = await requestConfluence(urlRoute`/wiki/rest/api/content`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'page',
+          title,
+          space: { key: spaceKey },
+          status: 'draft',
+          body: { storage: { value: `<p>${safe}</p>`, representation: 'storage' } },
+        }),
+      });
+      const body = await readJson(response);
+      return { id: String(body?.id ?? '') };
+    },
+  };
+}
+
+export function createActionWriter(jira) {
+  return {
+    linkBug: ({ outwardKey, inwardKey }) => jira.linkIssues(outwardKey, inwardKey),
+    addNote: ({ issueKey, body }) => jira.addComment(issueKey, body),
+    changeStatus: ({ issueKey, status }) => jira.transition(issueKey, status),
+    createDraft: (draft) => jira.createDraft(draft),
   };
 }

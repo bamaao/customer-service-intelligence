@@ -82,6 +82,36 @@ test('missing issues are empty and forbidden responses keep their status', async
   await assert.rejects(client.confluence('type = page', 5), (error) => error.status === 403);
 });
 
+test('writes a bug link, a ticket comment, a transition, and a confluence draft', async () => {
+  const calls = [];
+  const client = createJiraClient({
+    route,
+    requestJira: async (url, options) => {
+      calls.push({ url: String(url), method: options?.method, body: options?.body });
+      if (String(url).endsWith('/transitions') && !options?.method) {
+        return response(200, { transitions: [{ id: '31', name: 'Done', to: { name: 'Done' } }] });
+      }
+      if (String(url).endsWith('/comment')) {
+        return response(201, { id: '10' });
+      }
+      return response(204, {});
+    },
+    requestConfluence: async (url, options) => {
+      calls.push({ url: String(url), method: options?.method, body: options?.body });
+      return response(200, { id: '99' });
+    },
+  });
+
+  assert.equal((await client.linkIssues('SD-1', 'BUG-1')).id, 'SD-1|BUG-1');
+  assert.equal((await client.addComment('SD-1', 'Internal note')).id, '10');
+  assert.equal((await client.transition('SD-1', 'Done')).id, '31');
+  assert.equal((await client.createDraft({ spaceKey: 'SUP', title: 'Runbook' })).id, '99');
+  assert.equal(calls[0].url, '/rest/api/3/issueLink');
+  assert.match(calls[1].body, /Internal note/);
+  assert.match(calls[3].body, /"id":"31"/);
+  assert.match(calls.at(-1).body, /"status":"draft"/);
+});
+
 test('document text is flattened', () => {
   assert.equal(
     normalizeIssue({

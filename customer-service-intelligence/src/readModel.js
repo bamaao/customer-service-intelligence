@@ -1,6 +1,8 @@
 import { auditRecord, authorize } from './access.js';
 import { permissionDenied } from './jiraClient.js';
 import {
+  decideAction,
+  finishAction,
   linkTicket,
   openProblem,
   proposeHypothesis,
@@ -8,6 +10,8 @@ import {
   recordDiagnostic,
   recordEvidence,
   recordValidation,
+  stageAction,
+  submitKnowledgeReview,
   submitReview,
   toResolution,
 } from './investigationState.js';
@@ -33,6 +37,7 @@ export function createReadHandlers({
   now = () => new Date().toISOString(),
   jira,
   problemStore,
+  actionWriter,
 } = {}) {
   return {
     getServiceWorkspace: (request) =>
@@ -49,6 +54,12 @@ export function createReadHandlers({
     proposeProblemHypothesis: (request) => changeProblem(request, 'hypothesis', { problemStore }),
     proposeProblemSolution: (request) => changeProblem(request, 'solution', { problemStore }),
     recordProblemValidation: (request) => changeProblem(request, 'validation', { problemStore }),
+    requestProblemAction: (request) =>
+      changeAction(request, problemStore, (state, payload) => stageAction(state, payload), actionWriter),
+    decideProblemAction: (request) =>
+      changeAction(request, problemStore, (state, payload) => decideAction(state, payload), actionWriter),
+    submitProblemKnowledge: (request) =>
+      changeProblem(request, 'knowledge', { problemStore }),
     getCustomer360: ({ payload } = {}) =>
       read(
         `/v1/customers/${encodeURIComponent(payload?.customerId || 'acme')}`,
@@ -282,7 +293,72 @@ function transition(kind, existing, payload) {
   if (kind === 'validation') {
     return recordValidation(existing, payload);
   }
+  if (kind === 'knowledge') {
+    return submitKnowledgeReview(existing, payload);
+  }
   return submitReview(existing);
+}
+
+async function changeAction(request, problemStore, stage, actionWriter) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const existing = await problemStore.read(problemId);
+  if (!existing) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  const staged = stage(existing, request.payload);
+  const next = staged.execute ? await performAction(staged, actionWriter) : staged.state;
+  return toResolution(await problemStore.save(next));
+}
+
+async function performAction(staged, writer) {
+  const action = staged.action;
+  if (action.actionType === 'customer_reply') {
+    return finishAction(staged.state, { actionId: action.id, ok: true, resultRef: 'held' });
+  }
+  if (action.actionType === 'publish_knowledge') {
+    return finishAction(staged.state, { actionId: action.id, ok: true, resultRef: action.target });
+  }
+  if (!writer) {
+    throw new Error('action writer is not configured');
+  }
+  try {
+    const result = await dispatchAction(action, writer);
+    return finishAction(staged.state, { actionId: action.id, ok: true, resultRef: result?.id || action.target });
+  } catch (error) {
+    return finishAction(staged.state, {
+      actionId: action.id,
+      ok: false,
+      resultRef: permissionDenied(error) ? 'permission_denied' : 'execution_failed',
+    });
+  }
+}
+
+function dispatchAction(action, writer) {
+  if (action.actionType === 'link_bug') {
+    const [outwardKey, inwardKey] = action.target.split('|');
+    return writer.linkBug({ outwardKey, inwardKey });
+  }
+  if (action.actionType === 'jsm_note') {
+    return writer.addNote({ issueKey: action.target, body: action.summary });
+  }
+  if (action.actionType === 'change_status') {
+    const [issueKey, status] = action.target.split('|');
+    return writer.changeStatus({ issueKey, status });
+  }
+  if (action.actionType === 'confluence_draft') {
+    return writer.createDraft({ spaceKey: action.target, title: action.summary });
+  }
+  throw new Error('action is not allowed');
 }
 
 function requiredTicket(ticketKey) {

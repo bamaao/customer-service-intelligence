@@ -133,6 +133,9 @@ export const ProblemResolution = ({ problemId }) => {
   const [solutionSummary, setSolutionSummary] = useState('');
   const [validationCriteria, setValidationCriteria] = useState('');
   const [actionError, setActionError] = useState('');
+  const [actionType, setActionType] = useState('jsm_note');
+  const [actionTarget, setActionTarget] = useState('');
+  const [actionSummary, setActionSummary] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -351,6 +354,108 @@ export const ProblemResolution = ({ problemId }) => {
               </Stack>
             </Box>
           ))}
+        </Stack>
+      ) : null}
+
+      {persisted || problem.actions?.length || problem.knowledge?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.controlledActions')}
+          </Heading>
+          {problem.actions?.map((action) => (
+            <Inline key={action.id} space="space.100" alignBlock="center" shouldWrap>
+              <Lozenge appearance={action.riskLevel === 'L4' ? 'removed' : 'inprogress'}>{action.riskLevel}</Lozenge>
+              <Text>
+                {text('problem.actionItem', {
+                  id: action.id,
+                  type: text(`problem.actionType.${action.actionType}`),
+                  status: text(action.status),
+                  target: action.target,
+                })}
+              </Text>
+              {action.resultRef === 'held' || action.resultRef === 'permission_denied' || action.resultRef === 'execution_failed' ? (
+                <Text>{text(`problem.result.${action.resultRef}`)}</Text>
+              ) : null}
+              {persisted && action.status === 'AwaitingApproval' ? (
+                <>
+                  <Button appearance="primary" onClick={() => run('decideProblemAction', { problemId, actionId: action.id, decision: 'approved' })}>
+                    {text('problem.approve')}
+                  </Button>
+                  <Button appearance="warning" onClick={() => run('decideProblemAction', { problemId, actionId: action.id, decision: 'rejected' })}>
+                    {text('problem.reject')}
+                  </Button>
+                </>
+              ) : null}
+            </Inline>
+          ))}
+          {problem.knowledge?.map((item) => (
+            <Inline key={item.id} space="space.100" alignBlock="center" shouldWrap>
+              <Text>{text('problem.knowledgeItem', { id: item.id, title: text(item.title), status: text(item.status) })}</Text>
+              {persisted && item.status === 'Pending compilation' ? (
+                <Button appearance="default" onClick={() => run('submitProblemKnowledge', { problemId, knowledgeId: item.id })}>
+                  {text('problem.submitReview')}
+                </Button>
+              ) : null}
+              {persisted && item.status === 'Pending review' ? (
+                <Button
+                  appearance="warning"
+                  onClick={() =>
+                    run('requestProblemAction', {
+                      problemId,
+                      actionType: 'publish_knowledge',
+                      target: item.id,
+                      summary: item.title,
+                    })
+                  }
+                >
+                  {text('problem.requestPublication')}
+                </Button>
+              ) : null}
+            </Inline>
+          ))}
+          {persisted ? (
+            <Stack space="space.100">
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                {['jsm_note', 'link_bug', 'confluence_draft', 'change_status', 'customer_reply'].map((kind) => (
+                  <Button key={kind} appearance={actionType === kind ? 'primary' : 'subtle'} onClick={() => setActionType(kind)}>
+                    {text(`problem.actionType.${kind}`)}
+                  </Button>
+                ))}
+              </Inline>
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Textfield
+                  value={actionTarget}
+                  placeholder={text(`problem.actionTarget.${actionType}`)}
+                  onChange={(event) => setActionTarget(event.target.value)}
+                />
+                <Textfield
+                  value={actionSummary}
+                  placeholder={text('problem.actionSummary')}
+                  onChange={(event) => setActionSummary(event.target.value)}
+                />
+                <Button
+                  appearance="default"
+                  onClick={() => {
+                    const target = actionTarget.trim();
+                    const summary = actionSummary.trim();
+                    if (!target || !summary) {
+                      setActionError(text('problem.actionRequired'));
+                      return;
+                    }
+                    run('requestProblemAction', { problemId, actionType, target, summary }).then((saved) => {
+                      if (!saved) {
+                        return;
+                      }
+                      setActionTarget('');
+                      setActionSummary('');
+                    });
+                  }}
+                >
+                  {text('problem.requestAction')}
+                </Button>
+              </Inline>
+            </Stack>
+          ) : null}
         </Stack>
       ) : null}
 

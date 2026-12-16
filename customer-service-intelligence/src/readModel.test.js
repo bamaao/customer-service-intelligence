@@ -501,6 +501,63 @@ test('a failed solution keeps the hypothesis unconfirmed and resumes the investi
   assert.equal(failed.problem.hypotheses[0].status, 'Under Investigation');
 });
 
+test('an approved bug link is written once and a draft stays unpublished', async () => {
+  let links = 0;
+  let drafts = 0;
+  const problemStore = createMemoryProblemStore();
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore,
+    actionWriter: {
+      async linkBug() {
+        links += 1;
+        return { id: 'SD-1|BUG-1' };
+      },
+      async createDraft() {
+        drafts += 1;
+        return { id: '99' };
+      },
+    },
+  });
+  const context = { installation: installed };
+  const problemId = 'PRB-7';
+  await handlers.openProblem({ context, payload: { problemId, summary: 'Timeouts', ticketKey: 'SD-1' } });
+  const draft = await handlers.requestProblemAction({
+    context,
+    payload: { problemId, actionType: 'confluence_draft', target: 'SUP', summary: 'Timeout runbook' },
+  });
+  await handlers.requestProblemAction({
+    context,
+    payload: { problemId, actionType: 'confluence_draft', target: 'SUP', summary: 'Timeout runbook' },
+  });
+  await handlers.submitProblemKnowledge({ context, payload: { problemId, knowledgeId: 'KNW-0001' } });
+  const waiting = await handlers.requestProblemAction({
+    context,
+    payload: { problemId, actionType: 'link_bug', target: 'SD-1|BUG-1', summary: 'Link the existing bug' },
+  });
+  await handlers.decideProblemAction({
+    context,
+    payload: { problemId, actionId: 'ACT-0002', decision: 'approved' },
+  });
+  await handlers.decideProblemAction({
+    context,
+    payload: { problemId, actionId: 'ACT-0002', decision: 'approved' },
+  });
+  const loaded = await handlers.getProblemResolution({ context, payload: { problemId } });
+
+  assert.equal(drafts, 1);
+  assert.equal(links, 1);
+  assert.equal(draft.problem.knowledge[0].status, 'Pending compilation');
+  assert.equal(waiting.problem.status, 'AwaitingApproval');
+  assert.equal(loaded.problem.knowledge[0].status, 'Pending review');
+  assert.equal(loaded.problem.actions.find((item) => item.actionType === 'link_bug').status, 'Executed');
+  assert.equal(loaded.problem.hypotheses.length, 0);
+  assert.equal(loaded.problem.status, 'Investigation');
+});
+
 test('an uninstalled site does not write a problem', async () => {
   let writes = 0;
   const handlers = createReadHandlers({
@@ -549,7 +606,9 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /path: \/health/);
   assert.match(manifest, /jira:issuePanel:/);
   assert.match(manifest, /read:jira-work/);
+  assert.match(manifest, /write:jira-work/);
   assert.match(manifest, /search:confluence/);
+  assert.match(manifest, /write:confluence-content/);
   assert.match(manifest, /confluence:globalPage:/);
   assert.match(manifest, /sql:/);
   assert.match(manifest, /engine: mysql/);

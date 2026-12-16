@@ -53,7 +53,9 @@ translations:
 permissions:
   scopes:
     - read:jira-work
+    - write:jira-work
     - search:confluence
+    - write:confluence-content
 app:
   runtime:
     name: nodejs24.x

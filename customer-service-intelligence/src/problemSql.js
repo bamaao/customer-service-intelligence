@@ -15,7 +15,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       if (problem.rows.length === 0) {
         return null;
       }
-      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans] = await Promise.all([
+      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge] = await Promise.all([
         query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
         query(
           sql,
@@ -50,6 +50,16 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         query(
           sql,
           'SELECT plan_id, hypothesis_id, summary, validation_criteria, validation_status FROM resolution_plans WHERE problem_id = ? ORDER BY plan_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT action_id, action_type, risk_level, target, summary, status, idempotency_key, result_ref FROM problem_actions WHERE problem_id = ? ORDER BY action_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT knowledge_id, title, status, source_action_id FROM knowledge_records WHERE problem_id = ? ORDER BY knowledge_id',
           problemId,
         ),
       ]);
@@ -89,6 +99,22 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           validationCriteria: item.validation_criteria,
           validationStatus: item.validation_status,
         })),
+        actions: actions.rows.map((item) => ({
+          id: item.action_id,
+          actionType: item.action_type,
+          riskLevel: item.risk_level,
+          target: item.target,
+          summary: item.summary,
+          status: item.status,
+          idempotencyKey: item.idempotency_key,
+          resultRef: item.result_ref,
+        })),
+        knowledge: knowledge.rows.map((item) => ({
+          id: item.knowledge_id,
+          title: item.title,
+          status: item.status,
+          sourceActionId: item.source_action_id,
+        })),
         tasks: tasks.rows.map((item) => ({
           id: item.task_id,
           taskType: item.task_type,
@@ -116,6 +142,8 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM resolution_plans WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM hypotheses WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM tasks WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM problem_actions WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM knowledge_records WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM investigation_audits WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
       await query(
@@ -200,6 +228,32 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           plan.summary,
           plan.validationCriteria,
           plan.validationStatus,
+        );
+      }
+      for (const action of state.actions || []) {
+        await query(
+          sql,
+          'INSERT INTO problem_actions (problem_id, action_id, action_type, risk_level, target, summary, status, idempotency_key, result_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          problemId,
+          action.id,
+          action.actionType,
+          action.riskLevel,
+          action.target,
+          action.summary,
+          action.status,
+          action.idempotencyKey,
+          action.resultRef,
+        );
+      }
+      for (const item of state.knowledge || []) {
+        await query(
+          sql,
+          'INSERT INTO knowledge_records (problem_id, knowledge_id, title, status, source_action_id) VALUES (?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.title,
+          item.status,
+          item.sourceActionId,
         );
       }
       for (const item of state.tasks) {

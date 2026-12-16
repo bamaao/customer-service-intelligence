@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 5.1.0，服务 key 是 `csi`。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.0.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -75,9 +75,11 @@ Problem、Investigation、Evidence 和任务依赖记在 Forge SQL。容器没�
 
 这些记录继续写在 Forge SQL，下一次读取能恢复证据、假设和方案。development 已部署 5.1.0。`npm test` 41 项通过。
 
-### 8. Phase 4：受控动作与知识回写
+### 8. Phase 4：受控动作与知识回写（已完成）
 
-按风险策略执行 JSM 更新、Bug 关联和 Confluence 草稿。高风险动作要审批。写操作带幂等键和审计。解决结果进入知识生命周期：待编译、待审核、已发布。
+JSM 备注、Bug 关联和状态变更先进入待审批，批准后才以当前用户身份写一次 Jira。Confluence 草稿可以直接创建，并生成一条待编译的知识记录。知识要先提交审核，发布本身是高风险动作，批准后才变成已发布。客户回复即使批准也不会向客户发送通知。拒绝或失败都不写成已完成。同一个幂等键不会产生第二次写入。这些动作不把假设改成已确认，问题在执行后回到调查。
+
+development 已部署 6.0.0。主版本升级来自新增 `write:jira-work` 和 `write:confluence-content`。`npm test` 44 项通过。
 
 ### 9. Phase 5：客户成功
 

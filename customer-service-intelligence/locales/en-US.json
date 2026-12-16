@@ -122,6 +122,37 @@
     "validationPassed": "Validation passed",
     "validationFailed": "Validation failed",
     "actionFailed": "Could not update the investigation",
+    "controlledActions": "Controlled actions",
+    "actionItem": "{id}: {type} on {target} is {status}.",
+    "knowledgeItem": "{id}: {title} is {status}.",
+    "approve": "Approve",
+    "reject": "Reject",
+    "submitReview": "Submit for review",
+    "requestPublication": "Request publication",
+    "requestAction": "Request action",
+    "actionSummary": "What this action does",
+    "actionRequired": "An action needs a target and a summary.",
+    "actionType": {
+      "jsm_note": "JSM note",
+      "link_bug": "Link bug",
+      "confluence_draft": "Confluence draft",
+      "change_status": "Change status",
+      "customer_reply": "Customer reply",
+      "publish_knowledge": "Publish knowledge"
+    },
+    "actionTarget": {
+      "jsm_note": "Ticket key",
+      "link_bug": "Ticket|Bug",
+      "confluence_draft": "Space key",
+      "change_status": "Ticket|Status",
+      "customer_reply": "Ticket key",
+      "publish_knowledge": "Knowledge id"
+    },
+    "result": {
+      "held": "No customer notification was sent.",
+      "permission_denied": "The signed-in user cannot perform this write.",
+      "execution_failed": "The write failed and was not left as done."
+    },
     "couldNotLoad": "Could not load problem resolution",
     "unavailable": "Problem resolution is unavailable",
     "loading": "Loading problem resolution",

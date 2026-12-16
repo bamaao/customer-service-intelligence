@@ -71,6 +71,28 @@ export const CREATE_HYPOTHESIS_EVIDENCE = `CREATE TABLE IF NOT EXISTS hypothesis
   PRIMARY KEY (problem_id, hypothesis_id, evidence_id, role)
 )`;
 
+export const CREATE_ACTIONS = `CREATE TABLE IF NOT EXISTS problem_actions (
+  problem_id VARCHAR(64) NOT NULL,
+  action_id VARCHAR(64) NOT NULL,
+  action_type VARCHAR(64) NOT NULL,
+  risk_level VARCHAR(8) NOT NULL,
+  target VARCHAR(200) NOT NULL,
+  summary VARCHAR(2000) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  idempotency_key VARCHAR(220) NOT NULL,
+  result_ref VARCHAR(200) NULL,
+  PRIMARY KEY (problem_id, action_id)
+)`;
+
+export const CREATE_KNOWLEDGE = `CREATE TABLE IF NOT EXISTS knowledge_records (
+  problem_id VARCHAR(64) NOT NULL,
+  knowledge_id VARCHAR(64) NOT NULL,
+  title VARCHAR(500) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  source_action_id VARCHAR(64) NOT NULL,
+  PRIMARY KEY (problem_id, knowledge_id)
+)`;
+
 export const CREATE_RESOLUTION_PLANS = `CREATE TABLE IF NOT EXISTS resolution_plans (
   problem_id VARCHAR(64) NOT NULL,
   plan_id VARCHAR(64) NOT NULL,
@@ -90,7 +112,9 @@ const runner = migrationRunner
   .enqueue('v006_create_tasks', CREATE_TASKS)
   .enqueue('v007_create_investigation_audits', CREATE_AUDITS)
   .enqueue('v008_create_hypothesis_evidence', CREATE_HYPOTHESIS_EVIDENCE)
-  .enqueue('v009_create_resolution_plans', CREATE_RESOLUTION_PLANS);
+  .enqueue('v009_create_resolution_plans', CREATE_RESOLUTION_PLANS)
+  .enqueue('v010_create_problem_actions', CREATE_ACTIONS)
+  .enqueue('v011_create_knowledge_records', CREATE_KNOWLEDGE);
 
 export const applyMigrations = () => runner.run();
 
