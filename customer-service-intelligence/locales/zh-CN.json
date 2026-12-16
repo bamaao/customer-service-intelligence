@@ -2,6 +2,14 @@
   "page": {
     "title": "客户服务智能"
   },
+  "panel": {
+    "title": "工单智能"
+  },
+  "field": {
+    "project": "项目",
+    "status": "状态",
+    "issueType": "问题类型"
+  },
   "common": {
     "loading": "正在加载",
     "retry": "重试",
@@ -41,6 +49,10 @@
     "customerIssue": "客户问题",
     "priority": "优先级",
     "status": "状态",
+    "metricOpen": "未关闭工单",
+    "metricHigh": "高优先级",
+    "metricSla": "SLA 风险",
+    "metricUnassigned": "未分配",
     "sampleTitle": "样例数据",
     "sample": {
       "jsm_not_connected": "这些数字是样例。安装到 Jira 站点之后，这里才会显示队列统计。",
@@ -53,6 +65,16 @@
     "suggestion": "建议：{suggestion}"
   },
   "ticket": {
+    "sampleTitle": "样例数据",
+    "sample": {
+      "jsm_not_connected": "这张工单视图是样例。安装到 Jira 站点之后，这里才会读取工单。",
+      "permission_denied": "这张工单视图是样例。当前账号需要读取这张 JSM 工单的权限。",
+      "sample_snapshot": "这张工单视图来自服务里的样例快照。"
+    },
+    "similarTickets": "相似工单",
+    "confluencePages": "Confluence 页面",
+    "permissionDenied": "看不到这张工单",
+    "permissionDeniedBody": "当前账号不能读取这张工单。",
     "couldNotLoad": "工单分析加载失败",
     "unavailable": "工单分析暂时无法加载",
     "loading": "正在加载工单分析",

@@ -88,6 +88,10 @@ export const NavigationProvider = ({ children }) => {
   );
 };
 
+export const StaticNavigation = ({ pathname = '/', children }) => (
+  <NavigationContext.Provider value={{ pathname, navigate: () => {} }}>{children}</NavigationContext.Provider>
+);
+
 export const useAppNavigation = () => {
   const context = useContext(NavigationContext);
   if (!context) {

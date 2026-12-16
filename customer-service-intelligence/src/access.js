@@ -1,15 +1,24 @@
-function installationPresent(installation) {
-  return installation != null && typeof installation === 'object';
+function connected(context) {
+  if (context?.installation != null && typeof context.installation === 'object') {
+    return true;
+  }
+  if (typeof context?.cloudId === 'string' && context.cloudId !== '') {
+    return true;
+  }
+  if (typeof context?.installContext === 'string' && context.installContext !== '') {
+    return true;
+  }
+  return false;
 }
 
 export function authorize(context, action) {
-  if (!installationPresent(context?.installation)) {
+  if (!connected(context)) {
     return { allowed: false, reason: 'jsm_not_connected' };
   }
-  if (context.access?.[action] === true) {
-    return { allowed: true };
+  if (context.access && context.access[action] !== true) {
+    return { allowed: false, reason: 'permission_denied' };
   }
-  return { allowed: false, reason: 'permission_denied' };
+  return { allowed: true };
 }
 
 export function auditRecord({ action, decision, at }) {

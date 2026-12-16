@@ -16,9 +16,11 @@ import {
   xcss,
 } from '@forge/react';
 import { useAppNavigation } from './navigation';
+import { ticketSections } from '../ticketView.js';
 import { useText } from './text';
 
 const PRIORITY_APPEARANCE = {
+  Highest: 'danger',
   Critical: 'danger',
   High: 'warning',
   Medium: 'neutral',
@@ -153,38 +155,48 @@ export const TicketIntelligence = ({ ticketKey }) => {
     return <Spinner size="large" label={text('ticket.loading')} />;
   }
 
+  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
+  const sampleBanner = sampleNotice ? (
+    <SectionMessage appearance="information" title={text('ticket.sampleTitle')}>
+      <Text>{text(`ticket.sample.${sampleNotice}`)}</Text>
+    </SectionMessage>
+  ) : null;
+
   if (!data.found) {
+    const denied = data.reason === 'permission_denied';
     return (
-      <SectionMessage
-        appearance="warning"
-        title={text('ticket.notFound')}
-        actions={
-          <SectionMessageAction onClick={() => navigate('/service-workspace')}>
-            {text('common.backToWorkspace')}
-          </SectionMessageAction>
-        }
-      >
-        <Text>{text('common.notFound', { id: data.ticketKey || ticketKey })}</Text>
-      </SectionMessage>
+      <Stack space="space.200">
+        {sampleBanner}
+        <SectionMessage
+          appearance={denied ? 'error' : 'warning'}
+          title={text(denied ? 'ticket.permissionDenied' : 'ticket.notFound')}
+          actions={
+            <SectionMessageAction onClick={() => navigate('/service-workspace')}>
+              {text('common.backToWorkspace')}
+            </SectionMessageAction>
+          }
+        >
+          <Text>
+            {denied
+              ? text('ticket.permissionDeniedBody')
+              : text('common.notFound', { id: data.ticketKey || ticketKey })}
+          </Text>
+        </SectionMessage>
+      </Stack>
     );
   }
 
   const ticket = data.ticket;
-  const hasAnalysis = Boolean(ticket.conclusion) || ticket.understanding?.length > 0;
+  const sections = ticketSections(ticket);
+  const hasBody =
+    sections.description || sections.understanding || sections.evidence || sections.conclusion;
 
-  if (!hasAnalysis) {
+  if (!hasBody) {
     return (
       <Stack space="space.300">
+        {sampleBanner}
         <TicketHeader ticket={ticket} />
-        <SectionMessage
-          appearance="information"
-          title={text('ticket.noUnderstanding')}
-          actions={
-            <SectionMessageAction onClick={() => navigate('/ticket-intelligence/JSM-1024')}>
-              {text('common.viewRecord', { id: 'JSM-1024' })}
-            </SectionMessageAction>
-          }
-        >
+        <SectionMessage appearance="information" title={text('ticket.noUnderstanding')}>
           <Text>{text('ticket.noUnderstandingBody')}</Text>
         </SectionMessage>
       </Stack>
@@ -193,51 +205,60 @@ export const TicketIntelligence = ({ ticketKey }) => {
 
   return (
     <Stack space="space.300">
+      {sampleBanner}
       <TicketHeader ticket={ticket} />
 
-      <Stack space="space.100">
-        <Heading size="small" as="h2">
-          {text('ticket.description')}
-        </Heading>
-        <Text>{text(ticket.description)}</Text>
-      </Stack>
+      {sections.description ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.description')}
+          </Heading>
+          <Text>{text(ticket.description)}</Text>
+        </Stack>
+      ) : null}
 
-      <Stack space="space.100">
-        <Heading size="small" as="h2">
-          {text('ticket.understanding')}
-        </Heading>
-        <UnderstandingList items={ticket.understanding} />
-      </Stack>
+      {sections.understanding ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.understanding')}
+          </Heading>
+          <UnderstandingList items={ticket.understanding} />
+        </Stack>
+      ) : null}
 
-      <Stack space="space.100">
-        <Heading size="small" as="h2">
-          {text('ticket.evidence')}
-        </Heading>
-        <EvidenceList items={ticket.evidence} />
-      </Stack>
+      {sections.evidence ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.evidence')}
+          </Heading>
+          <EvidenceList items={ticket.evidence} />
+        </Stack>
+      ) : null}
 
-      <Stack space="space.100">
-        <Heading size="small" as="h2">
-          {text('ticket.conclusion')}
-        </Heading>
-        <Box padding="space.200" xcss={conclusionStyles}>
-          <Stack space="space.150">
-            <Lozenge appearance="warning">{text(ticket.conclusion.status)}</Lozenge>
-            <Text>{text(ticket.conclusion.text)}</Text>
-            <Inline space="space.100" alignBlock="center" shouldWrap>
-              {ACTIONS.map((action) => (
-                <Button
-                  key={action.labelKey}
-                  appearance={action.appearance}
-                  onClick={() => navigate(action.path)}
-                >
-                  {text(action.labelKey)}
-                </Button>
-              ))}
-            </Inline>
-          </Stack>
-        </Box>
-      </Stack>
+      {sections.conclusion ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.conclusion')}
+          </Heading>
+          <Box padding="space.200" xcss={conclusionStyles}>
+            <Stack space="space.150">
+              <Lozenge appearance="warning">{text(ticket.conclusion.status)}</Lozenge>
+              <Text>{text(ticket.conclusion.text)}</Text>
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                {ACTIONS.map((action) => (
+                  <Button
+                    key={action.labelKey}
+                    appearance={action.appearance}
+                    onClick={() => navigate(action.path)}
+                  >
+                    {text(action.labelKey)}
+                  </Button>
+                ))}
+              </Inline>
+            </Stack>
+          </Box>
+        </Stack>
+      ) : null}
     </Stack>
   );
 };

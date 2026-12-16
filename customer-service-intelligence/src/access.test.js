@@ -29,30 +29,28 @@ test('a grant without an installation stays denied', () => {
   );
 });
 
-test('installation without a grant is permission denied', () => {
+test('an installation attempts the product read unless that action is revoked', () => {
   const context = { installation };
   for (const action of ['jsm.queue', 'jsm.similarTickets', 'confluence.search']) {
-    assert.deepEqual(authorize(context, action), {
-      allowed: false,
-      reason: 'permission_denied',
-    });
+    assert.deepEqual(authorize(context, action), { allowed: true });
   }
+  assert.deepEqual(authorize({ cloudId: 'site-1' }, 'jsm.queue'), { allowed: true });
+  assert.deepEqual(authorize({ installContext: 'ari:cloud:jira::site/site-1' }, 'confluence.search'), {
+    allowed: true,
+  });
   assert.deepEqual(
     authorize({ installation, access: { 'jsm.queue': false } }, 'jsm.queue'),
     { allowed: false, reason: 'permission_denied' },
   );
 });
 
-test('only an explicit grant on an installation is allowed', () => {
+test('a partial grant does not open the other products', () => {
   assert.deepEqual(
     authorize({ installation, access: { 'jsm.queue': true } }, 'jsm.queue'),
     { allowed: true },
   );
   assert.deepEqual(
-    authorize(
-      { installation, access: { 'jsm.queue': true } },
-      'confluence.search',
-    ),
+    authorize({ installation, access: { 'jsm.queue': true } }, 'confluence.search'),
     { allowed: false, reason: 'permission_denied' },
   );
 });

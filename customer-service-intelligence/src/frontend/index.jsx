@@ -7,11 +7,12 @@ import ForgeReconciler, {
   Spinner,
   Stack,
   Text,
+  useProductContext,
   useTranslation,
   xcss,
 } from '@forge/react';
 import { useText } from './text';
-import { NavigationProvider, useAppNavigation } from './navigation';
+import { NavigationProvider, StaticNavigation, useAppNavigation } from './navigation';
 import { PlaceholderPage } from './PlaceholderPage';
 import { ServiceWorkspace } from './ServiceWorkspace';
 import { Customer360 } from './Customer360';
@@ -201,8 +202,17 @@ const Shell = () => (
 
 const App = () => {
   const { ready } = useTranslation();
-  if (!ready) {
+  const context = useProductContext();
+  if (!ready || !context) {
     return <Spinner size="large" label="Loading" />;
+  }
+  if (context.extension?.type === 'jira:issuePanel') {
+    const ticketKey = context.extension.issue?.key;
+    return (
+      <StaticNavigation pathname={`/ticket-intelligence/${ticketKey ?? ''}`}>
+        <TicketIntelligence ticketKey={ticketKey} />
+      </StaticNavigation>
+    );
   }
   return (
     <NavigationProvider>

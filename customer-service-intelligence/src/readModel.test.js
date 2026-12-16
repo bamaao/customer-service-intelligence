@@ -91,10 +91,18 @@ test('missing container returns the same sample read model', async () => {
   });
 
   assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
-  assert.deepEqual(
-    await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } }),
-    sampleData.getTicketIntelligence('JSM-1024'),
-  );
+  assert.deepEqual(await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } }), {
+    ...sampleData.getTicketIntelligence('JSM-1024'),
+    source: { kind: 'sample', reason: 'jsm_not_connected' },
+    audit: [
+      {
+        action: 'read_ticket',
+        outcome: 'denied',
+        reason: 'jsm_not_connected',
+        at: '2026-12-16T10:00:00.000Z',
+      },
+    ],
+  });
   assert.equal(
     (await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } })).ticket.conclusion
       .status,
@@ -182,6 +190,24 @@ function counted(reader) {
   };
 }
 
+function countedQueue({ open = 0, high = 0, unassigned = 0, sla = 0, issues = [] } = {}) {
+  let calls = 0;
+  return {
+    calls: () => calls,
+    count: async (jql) => {
+      calls += 1;
+      if (jql.includes('breached')) return sla;
+      if (jql.includes('priority')) return high;
+      if (jql.includes('assignee')) return unassigned;
+      return open;
+    },
+    search: async () => {
+      calls += 1;
+      return issues;
+    },
+  };
+}
+
 test('workspace without an installation stays sample and does not call jsm', async () => {
   const jsm = counted(() => ({ metrics: [{ key: 'open', value: 3 }] }));
   const handlers = createReadHandlers({
@@ -208,22 +234,22 @@ test('workspace without an installation stays sample and does not call jsm', asy
   ]);
 });
 
-test('installed caller without a queue grant keeps the sample label', async () => {
-  const jsm = counted(() => ({ metrics: [{ key: 'open', value: 3 }] }));
+test('an explicit queue revoke keeps the sample label', async () => {
+  const jira = countedQueue();
   const handlers = createReadHandlers({
     invokeService: async () => {
       throw unavailable();
     },
     sampleData,
     now: fixedNow,
-    jsm,
+    jira,
   });
 
   const workspace = await handlers.getServiceWorkspace({
-    context: { installation: installed },
+    context: { installation: installed, access: { 'jsm.queue': false } },
   });
 
-  assert.equal(jsm.calls(), 0);
+  assert.equal(jira.calls(), 0);
   assert.deepEqual(workspace.source, { kind: 'sample', reason: 'permission_denied' });
   assert.equal(workspace.audit[0].outcome, 'denied');
   assert.equal(workspace.audit[0].reason, 'permission_denied');
@@ -251,26 +277,24 @@ test('a container that claims a live queue is relabeled while unauthorized', asy
   assert.equal(workspace.audit[0].outcome, 'denied');
 });
 
-test('an authorized queue read uses jsm and records the allow', async () => {
-  const jsm = counted(() => ({
-    metrics: [{ key: 'open', value: 3 }],
-    tickets: [],
-  }));
+test('an installation reads the jsm queue and records the allow', async () => {
+  const jira = countedQueue({ open: 3, high: 1, unassigned: 0, sla: 2 });
   const handlers = createReadHandlers({
     invokeService: async () => {
       throw new Error('container should not supply an authorized queue');
     },
     sampleData,
     now: fixedNow,
-    jsm,
+    jira,
   });
 
   const workspace = await handlers.getServiceWorkspace({
-    context: { installation: installed, access: { 'jsm.queue': true } },
+    context: { installation: installed },
   });
 
-  assert.equal(jsm.calls(), 1);
+  assert.ok(jira.calls() > 0);
   assert.equal(workspace.metrics[0].value, 3);
+  assert.equal(workspace.metrics.find((metric) => metric.key === 'sla').value, 2);
   assert.deepEqual(workspace.source, { kind: 'jsm' });
   assert.deepEqual(workspace.audit, [
     {
@@ -290,10 +314,11 @@ test('an authorized queue failure is not replaced by sample data', async () => {
     }),
     sampleData,
     now: fixedNow,
-    jsm: {
-      readQueue: async () => {
+    jira: {
+      count: async () => {
         throw new Error('queue failed');
       },
+      search: async () => [],
     },
   });
 
@@ -303,6 +328,80 @@ test('an authorized queue failure is not replaced by sample data', async () => {
     }),
     /queue failed/,
   );
+});
+
+test('an installation reads the ticket, similar tickets, and confluence without a conclusion', async () => {
+  const searches = [];
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container should not supply an installed ticket');
+    },
+    sampleData,
+    now: fixedNow,
+    jira: {
+      issue: async () => ({
+        key: 'SD-9',
+        summary: 'Payment timeout',
+        priority: 'High',
+        description: 'Payments time out.',
+        project: 'Support',
+        status: 'Open',
+        issueType: 'Incident',
+      }),
+      search: async (jql) => {
+        searches.push(jql);
+        return [{ key: 'SD-2', summary: 'Earlier timeout', priority: 'High', status: 'Closed' }];
+      },
+      confluence: async (cql) => {
+        searches.push(cql);
+        return [{ title: 'Timeout runbook' }];
+      },
+    },
+  });
+
+  const result = await handlers.getTicketIntelligence({
+    payload: { ticketKey: 'SD-9' },
+    context: { installation: installed },
+  });
+
+  assert.equal(result.source.kind, 'jsm');
+  assert.equal(result.ticket.conclusion, undefined);
+  assert.equal(result.ticket.evidence.length, 2);
+  assert.match(searches[0], /key != SD-9/);
+  assert.match(searches[1], /type = page/);
+  assert.deepEqual(
+    result.audit.map((entry) => entry.action),
+    ['read_ticket', 'read_similar_tickets', 'read_confluence'],
+  );
+  assert.equal(result.audit.every((entry) => entry.outcome === 'allowed'), true);
+});
+
+test('a forbidden ticket is not replaced by the sample analysis', async () => {
+  const handlers = createReadHandlers({
+    invokeService: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => sampleData.getTicketIntelligence('JSM-1024'),
+    }),
+    sampleData,
+    now: fixedNow,
+    jira: {
+      issue: async () => {
+        const error = new Error('forbidden');
+        error.status = 403;
+        throw error;
+      },
+    },
+  });
+
+  const result = await handlers.getTicketIntelligence({
+    payload: { ticketKey: 'SD-9' },
+    context: { installation: installed },
+  });
+
+  assert.equal(result.found, false);
+  assert.equal(result.reason, 'permission_denied');
+  assert.equal(result.ticket, undefined);
 });
 
 test('workspace page labels sample figures', async () => {
@@ -327,4 +426,8 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /tag: "20261216\.1"/);
   assert.doesNotMatch(manifest, /tag:\s*"?latest"?/);
   assert.match(manifest, /path: \/health/);
+  assert.match(manifest, /jira:issuePanel:/);
+  assert.match(manifest, /read:jira-work/);
+  assert.match(manifest, /search:confluence/);
+  assert.match(manifest, /confluence:globalPage:/);
 });

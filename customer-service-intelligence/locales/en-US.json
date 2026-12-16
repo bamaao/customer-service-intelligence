@@ -2,6 +2,14 @@
   "page": {
     "title": "Customer Service Intelligence"
   },
+  "panel": {
+    "title": "Ticket intelligence"
+  },
+  "field": {
+    "project": "Project",
+    "status": "Status",
+    "issueType": "Issue type"
+  },
   "common": {
     "loading": "Loading",
     "retry": "Retry",
@@ -41,6 +49,10 @@
     "customerIssue": "Customer issue",
     "priority": "Priority",
     "status": "Status",
+    "metricOpen": "Open tickets",
+    "metricHigh": "High priority",
+    "metricSla": "SLA risk",
+    "metricUnassigned": "Unassigned",
     "sampleTitle": "Sample data",
     "sample": {
       "jsm_not_connected": "These figures are sample data. Install the app on a Jira site before they can show the queue.",
@@ -53,6 +65,16 @@
     "suggestion": "Suggestion: {suggestion}"
   },
   "ticket": {
+    "sampleTitle": "Sample data",
+    "sample": {
+      "jsm_not_connected": "This ticket view is sample data. Install the app on a Jira site before it can read the ticket.",
+      "permission_denied": "This ticket view is sample data. This account needs permission to read the JSM ticket.",
+      "sample_snapshot": "This ticket view is sample data from the service snapshot."
+    },
+    "similarTickets": "Similar tickets",
+    "confluencePages": "Confluence pages",
+    "permissionDenied": "Ticket is not visible",
+    "permissionDeniedBody": "This account cannot read the ticket.",
     "couldNotLoad": "Could not load ticket analysis",
     "unavailable": "Ticket analysis is unavailable",
     "loading": "Loading ticket analysis",

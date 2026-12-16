@@ -1,4 +1,6 @@
 import { auditRecord, authorize } from './access.js';
+import { permissionDenied } from './jiraClient.js';
+import { buildLiveTicket, confluenceCql, loadLiveWorkspace, similarJql } from './queue.js';
 
 export const SERVICE_KEY = 'csi';
 
@@ -18,17 +20,13 @@ export function createReadHandlers({
   invokeService,
   sampleData,
   now = () => new Date().toISOString(),
-  jsm,
+  jira,
 } = {}) {
   return {
     getServiceWorkspace: (request) =>
-      readWorkspace(request?.context, { invokeService, sampleData, now, jsm }),
-    getTicketIntelligence: ({ payload } = {}) =>
-      read(
-        `/v1/tickets/${encodeURIComponent(payload?.ticketKey || 'JSM-1024')}`,
-        invokeService,
-        () => sampleData.getTicketIntelligence(payload?.ticketKey),
-      ),
+      readWorkspace(request?.context, { invokeService, sampleData, now, jira }),
+    getTicketIntelligence: (request) =>
+      readTicket(request?.context, request?.payload, { invokeService, sampleData, now, jira }),
     getProblemResolution: ({ payload } = {}) =>
       read(
         `/v1/problems/${encodeURIComponent(payload?.problemId || 'PRB-00128')}`,
@@ -46,26 +44,157 @@ export function createReadHandlers({
   };
 }
 
-async function readWorkspace(context, { invokeService, sampleData, now, jsm }) {
+function stamped(body, source, audit) {
+  return { ...body, source, audit };
+}
+
+async function sampleWorkspace(invokeService, sampleData) {
+  return read('/v1/workspace', invokeService, () => sampleData.getServiceWorkspace());
+}
+
+async function sampleTicket(ticketKey, invokeService, sampleData) {
+  return read(
+    `/v1/tickets/${encodeURIComponent(ticketKey || 'JSM-1024')}`,
+    invokeService,
+    () => sampleData.getTicketIntelligence(ticketKey),
+  );
+}
+
+async function readWorkspace(context, { invokeService, sampleData, now, jira }) {
+  const at = now();
   const decision = authorize(context, 'jsm.queue');
-  const audit = [auditRecord({ action: 'read_workspace', decision, at: now() })];
   if (!decision.allowed) {
-    const body = await read('/v1/workspace', invokeService, () => sampleData.getServiceWorkspace());
+    const body = await sampleWorkspace(invokeService, sampleData);
+    return stamped(body, { kind: 'sample', reason: decision.reason }, [
+      auditRecord({ action: 'read_workspace', decision, at }),
+    ]);
+  }
+  if (typeof jira?.count !== 'function' || typeof jira?.search !== 'function') {
+    throw new Error('jira reader is not configured');
+  }
+  try {
+    const body = await loadLiveWorkspace(jira);
+    return stamped(body, { kind: 'jsm' }, [
+      auditRecord({ action: 'read_workspace', decision: { allowed: true }, at }),
+    ]);
+  } catch (error) {
+    if (!permissionDenied(error)) {
+      throw error;
+    }
+    const body = await sampleWorkspace(invokeService, sampleData);
+    return stamped(body, { kind: 'sample', reason: 'permission_denied' }, [
+      auditRecord({
+        action: 'read_workspace',
+        decision: { allowed: false, reason: 'permission_denied' },
+        at,
+      }),
+    ]);
+  }
+}
+
+async function readTicket(context, payload, { invokeService, sampleData, now, jira }) {
+  const ticketKey = payload?.ticketKey || 'JSM-1024';
+  const at = now();
+  const issueDecision = authorize(context, 'jsm.queue');
+  const similarDecision = authorize(context, 'jsm.similarTickets');
+  const confluenceDecision = authorize(context, 'confluence.search');
+  if (!issueDecision.allowed) {
+    const body = await sampleTicket(ticketKey, invokeService, sampleData);
+    return stamped(body, { kind: 'sample', reason: issueDecision.reason }, [
+      auditRecord({ action: 'read_ticket', decision: issueDecision, at }),
+    ]);
+  }
+  if (typeof jira?.issue !== 'function') {
+    throw new Error('jira reader is not configured');
+  }
+
+  let issue;
+  try {
+    issue = await jira.issue(ticketKey);
+  } catch (error) {
+    if (!permissionDenied(error)) {
+      throw error;
+    }
     return {
-      ...body,
-      source: { kind: 'sample', reason: decision.reason },
-      audit,
+      found: false,
+      ticketKey,
+      reason: 'permission_denied',
+      source: { kind: 'jsm', reason: 'permission_denied' },
+      audit: [
+        auditRecord({
+          action: 'read_ticket',
+          decision: { allowed: false, reason: 'permission_denied' },
+          at,
+        }),
+      ],
     };
   }
-  if (typeof jsm?.readQueue !== 'function') {
-    throw new Error('jsm queue reader is not configured');
+  if (!issue) {
+    return {
+      found: false,
+      ticketKey,
+      source: { kind: 'jsm' },
+      audit: [auditRecord({ action: 'read_ticket', decision: { allowed: true }, at })],
+    };
   }
-  const body = await jsm.readQueue();
-  return {
-    ...body,
-    source: { kind: 'jsm' },
-    audit,
-  };
+
+  const similar = await collectedSearch({
+    allowed: similarDecision.allowed,
+    reason: similarDecision.reason,
+    query: similarJql(issue.key, issue.summary),
+    read: (query) => jira.search(query, 5),
+    action: 'read_similar_tickets',
+    at,
+  });
+  const pages = await collectedSearch({
+    allowed: confluenceDecision.allowed,
+    reason: confluenceDecision.reason,
+    query: confluenceCql(issue.summary),
+    read: (query) => jira.confluence(query, 5),
+    action: 'read_confluence',
+    at,
+  });
+  return stamped(buildLiveTicket({ issue, similar: similar.items, pages: pages.items }), { kind: 'jsm' }, [
+    auditRecord({ action: 'read_ticket', decision: { allowed: true }, at }),
+    similar.audit,
+    pages.audit,
+  ]);
+}
+
+async function collectedSearch({ allowed, reason, query, read, action, at }) {
+  if (!allowed) {
+    return {
+      items: [],
+      audit: auditRecord({ action, decision: { allowed: false, reason }, at }),
+    };
+  }
+  if (!query) {
+    return {
+      items: [],
+      audit: auditRecord({ action, decision: { allowed: true, reason: 'no_search_terms' }, at }),
+    };
+  }
+  try {
+    return {
+      items: await read(query),
+      audit: auditRecord({ action, decision: { allowed: true }, at }),
+    };
+  } catch (error) {
+    if (permissionDenied(error) || error?.status === 400) {
+      return {
+        items: [],
+        audit: auditRecord({
+          action,
+          decision: {
+            allowed: false,
+            reason: permissionDenied(error) ? 'permission_denied' : 'query_rejected',
+          },
+          at,
+        }),
+      };
+    }
+    throw error;
+  }
 }
 
 async function read(path, invokeService, fallback) {

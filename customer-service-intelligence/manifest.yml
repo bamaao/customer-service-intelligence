@@ -7,6 +7,24 @@ modules:
       render: native
       title:
         i18n: page.title
+  jira:issuePanel:
+    - key: csi-ticket-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title:
+        i18n: panel.title
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  confluence:globalPage:
+    - key: csi-confluence
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      route: csi
+      title:
+        i18n: page.title
   function:
     - key: resolver
       handler: index.handler
@@ -23,10 +41,19 @@ translations:
     default: en-US
     zh-TW:
       - zh-CN
+permissions:
+  scopes:
+    - read:jira-work
+    - search:confluence
 app:
   runtime:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/180b4401-bbe7-498b-9bcd-b22b7f010d43
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
 services:
   - key: csi
     containers:

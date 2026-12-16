@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，`development` 环境当前是 3.0.0，服务 key 是 `csi`。
+Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 4.0.0，服务 key 是 `csi`。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -55,11 +55,11 @@ Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。
 
 应用名称是 Customer Service Intelligence，个人开发者空间同名。`development` 先以 2.0.0 部署成功，随后才把 `services` 写入清单。镜像 `20261216.1` 是 `linux/amd64`，进程用户 `1000:1000`，`GET /health` 返回 200，标签不是 `latest`。带服务的部署是 3.0.0，并确认了主版本升级。服务 key 与容器 key 都是 `csi`，之后不能自行改名或删除。
 
-### 5. Phase 1：客服智能基础（进行中）
+### 5. Phase 1：客服智能基础（已完成）
 
 接通授权范围内的 JSM 工单、相似工单和 Confluence 检索。工作台数字改为队列统计，不再用手写样例冒充实时数据。补上权限过滤和基础审计。JSM 工单面板仍用 UI Kit。
 
-应用还没有安装到 Jira 站点。权限边界已经接上：没有安装时，JSM 队列、相似工单和 Confluence 检索都拒绝，原因是 `jsm_not_connected`；已经安装但没有显式授权时拒绝，原因是 `permission_denied`。拒绝不会调用外部读取。工作台仍显示样例数字，`source.kind` 为 `sample`，页面上有样例说明。每次工作台读取带一条 `read_workspace` 审计，结果是 `denied` 或 `allowed`。容器里的工作台快照标明 `sample_snapshot`。真实队列统计、相似工单、Confluence 检索和 JSM 工单面板等安装到站点后再接。
+演示站点是 `one-atlas-jjmz.atlassian.net`。development 4.0.0 已安装到该站点的 Jira 和 Confluence。已安装时，resolver 用 `asUser()` 读取当前用户能看到的 JSM 队列：未关闭、高优先级、未分配，以及 `"Time to resolution" = breached()` 能查到的 SLA 风险。SLA 字段不存在时不显示这个数字。工单页读取该工单、相似工单和 Confluence 页面；相似结果和页面只作为证据，不写成结论。权限不够时返回 `permission_denied`，不用样例分析顶替。没有安装，或某个读取被显式拒绝时，工作台和工单仍返回标明 `sample` 的样例，并带 `read_workspace` 或 `read_ticket` 审计。JSM 工单面板是 UI Kit 的 `jira:issuePanel`。Confluence 全局页只为了把应用安装到 Confluence，以便检索页面。`npm test` 32 项通过。
 
 ### 6. Phase 2：问题解决引擎
 
