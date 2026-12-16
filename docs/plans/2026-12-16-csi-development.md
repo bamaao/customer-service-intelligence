@@ -23,7 +23,7 @@ UI Kit 页面和左侧导航已经接上，数据来自 resolver 里的样例快
 - Knowledge Intelligence
 - 页面之间的关系
 
-Incident Intelligence、Analytics & Reports、Agent Workspace 仍是占位页。应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.2.0，服务 key 是 `csi`。
+应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 6.2.0，服务 key 是 `csi`。这次改动还没有部署。
 
 `csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
 
@@ -92,3 +92,7 @@ Analytics 占位页改为这份管理报告。development 已部署 6.1.0。`npm
 客服领域包声明证据来源和三种检索方式。关键字索引用可替换适配器，在已保存的 Problem 上搜索工单、证据和假设。向量索引和图索引写入 Forge Object Store，不建 Forge SQL 表；检索时从对象读回，向量用余弦相似度，图沿已保存的边走一跳。Agent Workspace 可以打开调查并搜索这份记录；搜索不另存一份调查状态，打开后进入问题解决页。未安装时不写入。
 
 development 已部署 6.2.0。清单里的 `objectStore` 模块要等下一次部署才生效，这次部署会升主版本。`npm test` 51 项通过。
+
+### 11. 索引接入与事件智能（已完成，未部署）
+
+向量索引和图索引在调查保存时写入 Forge Object Store，搜索从读回的对象给出关键字、向量、图三组命中。坐席工作台在读回成功前把向量和图标成未接入。事件智能不再是占位页：已安装时用队列工单和 Forge SQL 里的 Problem 做相似聚类、事件与工单、Bug 与事件的关联，并写入 `corpus` 索引；未安装或没有队列权限时显示样例，不写入。关联、重复来源和知识记录都不是已确认根因。队列工单没有客户编号和产品版本，这两项不编造。`npm test` 56 项通过。

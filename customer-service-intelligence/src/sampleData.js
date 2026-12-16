@@ -266,6 +266,37 @@ export const getKnowledgeIntelligence = () => ({
   ],
 });
 
+export const getIncidentIntelligence = () => ({
+  metrics: [
+    { key: 'incidents', label: 'incident.metricIncidents', value: 1 },
+    { key: 'clusters', label: 'incident.metricClusters', value: 1 },
+    { key: 'links', label: 'incident.metricLinks', value: 2 },
+  ],
+  clusters: [
+    {
+      id: 'JSM-1024+JSM-1030',
+      members: [
+        { id: 'JSM-1024', source: 'jsm_ticket', title: 'incident.sampleTimeout' },
+        { id: 'JSM-1030', source: 'jsm_ticket', title: 'incident.sampleTimeout' },
+      ],
+    },
+  ],
+  links: [
+    { from: 'BUG-321', to: 'INC-204', relation: 'bug_incident', problemId: 'PRB-00128' },
+    { from: 'JSM-1024', to: 'INC-204', relation: 'incident_ticket', problemId: 'PRB-00128' },
+  ],
+  duplicates: [],
+  timeline: [
+    { id: 'INC-204', summary: 'incident.samplePool', problemId: 'PRB-00128' },
+  ],
+  components: [{ name: 'Payment API', tickets: ['JSM-1024'], problemIds: ['PRB-00128'] }],
+  records: [],
+  indexes: [
+    { kind: 'vector', storage: 'object-store', connected: false, documents: 0 },
+    { kind: 'graph', storage: 'object-store', connected: false, edges: 0 },
+  ],
+});
+
 export const getCustomer360 = (customerId = 'acme') => {
   const customer = customers[customerId];
   if (!customer) {

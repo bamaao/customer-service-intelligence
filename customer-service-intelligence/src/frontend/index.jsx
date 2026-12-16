@@ -18,6 +18,7 @@ import { ServiceWorkspace } from './ServiceWorkspace';
 import { Customer360 } from './Customer360';
 import { AgentWorkspace } from './AgentWorkspace';
 import { ManagementReport } from './ManagementReport';
+import { IncidentIntelligence } from './IncidentIntelligence';
 import { KnowledgeIntelligence } from './KnowledgeIntelligence';
 import { PageRelationship } from './PageRelationship';
 import { ProblemResolution } from './ProblemResolution';
@@ -171,6 +172,10 @@ const Page = () => {
 
   if (path === '/agent-workspace') {
     return <AgentWorkspace />;
+  }
+
+  if (path === '/incident-intelligence') {
+    return <IncidentIntelligence />;
   }
 
   if (path === '/knowledge-base') {

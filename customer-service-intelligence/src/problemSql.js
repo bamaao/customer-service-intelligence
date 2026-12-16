@@ -284,8 +284,9 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
     },
     async list() {
       await ensure();
-      const [problems, evidence, hypotheses, knowledge] = await Promise.all([
+      const [problems, tickets, evidence, hypotheses, knowledge] = await Promise.all([
         query(sql, 'SELECT problem_id, summary, status FROM problems ORDER BY problem_id'),
+        query(sql, 'SELECT problem_id, ticket_key FROM problem_tickets ORDER BY ticket_key'),
         query(
           sql,
           'SELECT problem_id, evidence_id, evidence_type, source_object_id, summary FROM evidence ORDER BY evidence_id',
@@ -297,6 +298,9 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         id: item.problem_id,
         summary: item.summary,
         status: item.status,
+        tickets: tickets.rows
+          .filter((row) => row.problem_id === item.problem_id)
+          .map((row) => row.ticket_key),
         evidence: evidence.rows
           .filter((row) => row.problem_id === item.problem_id)
           .map((row) => ({

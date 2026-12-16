@@ -32,6 +32,10 @@ function objectKey(kind, problemId) {
   return `csi-index-${kind}-${safe}`;
 }
 
+export function indexObjectKey(kind, problemId) {
+  return objectKey(kind, problemId);
+}
+
 function requireObjectStore(objectStore, problemId) {
   if (!objectStore) {
     const error = new Error('object store is not configured');
@@ -109,6 +113,16 @@ function graphEdges(documents) {
       }
     }
   }
+  for (const document of documents) {
+    for (const link of document.linksTo || []) {
+      edges.push({
+        from: document.id,
+        to: link.id,
+        relation: link.relation,
+        ...(link.problemId ? { problemId: link.problemId } : {}),
+      });
+    }
+  }
   return edges;
 }
 
@@ -135,6 +149,62 @@ function graphPayload(documents) {
     })),
     edges: graphEdges(documents),
   };
+}
+
+export function buildIndexPayload(kind, documents) {
+  return kind === 'vector' ? vectorPayload(documents) : graphPayload(documents);
+}
+
+export function similarClusters(entries, threshold = 0.5) {
+  const usable = (entries || []).filter(
+    (entry) => entry?.vector && (entry.source === 'jsm_ticket' || entry.source === 'problem'),
+  );
+  const parent = usable.map((_, index) => index);
+  const find = (index) => {
+    let cursor = index;
+    while (parent[cursor] !== cursor) {
+      cursor = parent[cursor];
+    }
+    return cursor;
+  };
+  const unite = (left, right) => {
+    const root = find(left);
+    const other = find(right);
+    if (root !== other) {
+      parent[other] = root;
+    }
+  };
+  for (let left = 0; left < usable.length; left += 1) {
+    for (let right = left + 1; right < usable.length; right += 1) {
+      if (cosine(usable[left].vector, usable[right].vector) >= threshold) {
+        unite(left, right);
+      }
+    }
+  }
+  const groups = new Map();
+  usable.forEach((entry, index) => {
+    const root = find(index);
+    const members = groups.get(root) || [];
+    members.push({ id: entry.id, source: entry.source, title: entry.title || entry.id });
+    groups.set(root, members);
+  });
+  return [...groups.values()]
+    .filter((members) => members.length > 1)
+    .map((members) => {
+      const sorted = [...members].sort((left, right) => String(left.id).localeCompare(String(right.id)));
+      return { id: sorted.map((member) => member.id).join('+'), members: sorted };
+    })
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
+export async function saveProblemIndexes(objectStore, state) {
+  if (!objectStore || !state?.id) {
+    return;
+  }
+  const documents = documentsFromProblem(state);
+  const options = { objectStore, problemId: state.id };
+  await createRetrievalIndex('vector', documents, customerServicePack, options).save();
+  await createRetrievalIndex('graph', documents, customerServicePack, options).save();
 }
 
 function createStoredIndex(kind, documents, { objectStore, problemId } = {}) {

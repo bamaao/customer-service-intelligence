@@ -17,7 +17,8 @@ import {
 } from './investigationState.js';
 import { customerFromFacts, managementFromFacts } from './customerReport.js';
 import { customerServicePack, indexCatalog } from './domainPack.js';
-import { createRetrievalIndex, documentsFromProblem } from './retrievalIndex.js';
+import { INCIDENT_INDEX_ID, prepareIncidentIndex, projectIncidentView } from './incidentView.js';
+import { createRetrievalIndex, documentsFromProblem, indexObjectKey, saveProblemIndexes } from './retrievalIndex.js';
 import { buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
 
 export const SERVICE_KEY = 'csi';
@@ -50,20 +51,22 @@ export function createReadHandlers({
       readTicket(request?.context, request?.payload, { invokeService, sampleData, now, jira }),
     getProblemResolution: (request) =>
       readProblem(request?.context, request?.payload, { invokeService, sampleData, problemStore }),
-    openProblem: (request) => changeProblem(request, 'open', { problemStore }),
-    linkProblemTicket: (request) => changeProblem(request, 'link', { problemStore }),
-    recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore }),
-    recordProblemReview: (request) => changeProblem(request, 'review', { problemStore }),
-    recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore }),
-    proposeProblemHypothesis: (request) => changeProblem(request, 'hypothesis', { problemStore }),
-    proposeProblemSolution: (request) => changeProblem(request, 'solution', { problemStore }),
-    recordProblemValidation: (request) => changeProblem(request, 'validation', { problemStore }),
+    openProblem: (request) => changeProblem(request, 'open', { problemStore, objectStore }),
+    linkProblemTicket: (request) => changeProblem(request, 'link', { problemStore, objectStore }),
+    recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore, objectStore }),
+    recordProblemReview: (request) => changeProblem(request, 'review', { problemStore, objectStore }),
+    recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore, objectStore }),
+    proposeProblemHypothesis: (request) => changeProblem(request, 'hypothesis', { problemStore, objectStore }),
+    proposeProblemSolution: (request) => changeProblem(request, 'solution', { problemStore, objectStore }),
+    recordProblemValidation: (request) => changeProblem(request, 'validation', { problemStore, objectStore }),
     requestProblemAction: (request) =>
-      changeAction(request, problemStore, (state, payload) => stageAction(state, payload), actionWriter),
+      changeAction(request, problemStore, objectStore, (state, payload) => stageAction(state, payload), actionWriter),
     decideProblemAction: (request) =>
-      changeAction(request, problemStore, (state, payload) => decideAction(state, payload), actionWriter),
+      changeAction(request, problemStore, objectStore, (state, payload) => decideAction(state, payload), actionWriter),
     submitProblemKnowledge: (request) =>
-      changeProblem(request, 'knowledge', { problemStore }),
+      changeProblem(request, 'knowledge', { problemStore, objectStore }),
+    getIncidentIntelligence: (request) =>
+      readIncidents(request?.context, { sampleData, jira, problemStore, objectStore }),
     getCustomer360: (request) =>
       readCustomer(request?.context, request?.payload, { invokeService, sampleData, jira, problemStore }),
     getManagementReport: (request) =>
@@ -247,12 +250,42 @@ function mergeHits(groups) {
   return hits;
 }
 
+const EMPTY_GROUPS = { keyword: [], vector: [], graph: [] };
+
+function disconnectedIndexes() {
+  return [
+    { kind: 'keyword', storage: 'adapter', connected: true },
+    { kind: 'vector', storage: 'object-store', connected: false, documents: 0 },
+    { kind: 'graph', storage: 'object-store', connected: false, edges: 0 },
+  ];
+}
+
+function tagHits(via, hits) {
+  return hits.map((hit) => ({ ...hit, via }));
+}
+
+async function readStoredIndex(objectStore, kind, problemId) {
+  const raw = await objectStore.get(indexObjectKey(kind, problemId));
+  if (raw == null) {
+    const error = new Error('index object is not stored');
+    error.code = 'index_not_stored';
+    throw error;
+  }
+  return JSON.parse(raw);
+}
+
 async function searchEvidence(request, { problemStore, objectStore }) {
   const problemId = request?.payload?.problemId;
   const decision = authorize(request?.context, 'jsm.queue');
-  const indexes = indexCatalog();
   if (!decision.allowed) {
-    return { found: false, problemId, source: { kind: 'sample', reason: decision.reason }, hits: [], indexes };
+    return {
+      found: false,
+      problemId,
+      source: { kind: 'sample', reason: decision.reason },
+      hits: [],
+      byIndex: EMPTY_GROUPS,
+      indexes: disconnectedIndexes(),
+    };
   }
   if (!problemStore) {
     throw new Error('problem store is not configured');
@@ -262,7 +295,14 @@ async function searchEvidence(request, { problemStore, objectStore }) {
   }
   const state = await problemStore.read(problemId);
   if (!state) {
-    return { found: false, problemId, source: { kind: 'keyword' }, hits: [], indexes };
+    return {
+      found: false,
+      problemId,
+      source: { kind: 'keyword' },
+      hits: [],
+      byIndex: EMPTY_GROUPS,
+      indexes: disconnectedIndexes(),
+    };
   }
   if (!objectStore) {
     throw new Error('object store is not configured');
@@ -273,17 +313,94 @@ async function searchEvidence(request, { problemStore, objectStore }) {
   const graph = createRetrievalIndex('graph', documents, customerServicePack, options);
   await vector.save();
   await graph.save();
+  const vectorPayload = await readStoredIndex(objectStore, 'vector', problemId);
+  const graphPayload = await readStoredIndex(objectStore, 'graph', problemId);
   const keyword = createRetrievalIndex('keyword', documents);
+  const byIndex = {
+    keyword: tagHits('keyword', keyword.search(request.payload.query)),
+    vector: tagHits('vector', await vector.search(request.payload.query)),
+    graph: tagHits('graph', await graph.search(request.payload.query)),
+  };
   return {
     found: true,
     problemId,
     source: { kind: 'object-store' },
-    hits: mergeHits([
-      keyword.search(request.payload.query),
-      await vector.search(request.payload.query),
-      await graph.search(request.payload.query),
-    ]),
-    indexes,
+    hits: mergeHits([byIndex.keyword, byIndex.vector, byIndex.graph]),
+    byIndex,
+    indexes: [
+      { kind: 'keyword', storage: 'adapter', connected: true },
+      {
+        kind: 'vector',
+        storage: 'object-store',
+        connected: true,
+        documents: vectorPayload.entries?.length || 0,
+      },
+      {
+        kind: 'graph',
+        storage: 'object-store',
+        connected: true,
+        edges: graphPayload.edges?.length || 0,
+      },
+    ],
+  };
+}
+
+async function readIncidents(context, { sampleData, jira, problemStore, objectStore }) {
+  const decision = authorize(context, 'jsm.queue');
+  if (!decision.allowed) {
+    return sampleIncident(sampleData, decision.reason);
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  if (typeof jira?.search !== 'function' || typeof jira?.count !== 'function') {
+    throw new Error('jira reader is not configured');
+  }
+  let facts;
+  try {
+    facts = await loadQueueFacts(jira);
+  } catch (error) {
+    if (!permissionDenied(error)) {
+      throw error;
+    }
+    return sampleIncident(sampleData, 'permission_denied');
+  }
+  const problems = await problemStore.list();
+  const prepared = prepareIncidentIndex(problems, facts.issues || []);
+  let { vectorPayload, graphPayload } = prepared;
+  let connected = false;
+  if (objectStore) {
+    const options = { objectStore, problemId: INCIDENT_INDEX_ID };
+    await createRetrievalIndex('vector', prepared.documents, customerServicePack, options).save();
+    await createRetrievalIndex('graph', prepared.documents, customerServicePack, options).save();
+    vectorPayload = await readStoredIndex(objectStore, 'vector', INCIDENT_INDEX_ID);
+    graphPayload = await readStoredIndex(objectStore, 'graph', INCIDENT_INDEX_ID);
+    connected = true;
+  }
+  return {
+    source: { kind: 'jsm' },
+    ...projectIncidentView({ vectorPayload, graphPayload, problems }),
+    indexes: [
+      {
+        kind: 'vector',
+        storage: 'object-store',
+        connected,
+        documents: vectorPayload.entries?.length || 0,
+      },
+      {
+        kind: 'graph',
+        storage: 'object-store',
+        connected,
+        edges: graphPayload.edges?.length || 0,
+      },
+    ],
+  };
+}
+
+function sampleIncident(sampleData, reason) {
+  return {
+    ...sampleData.getIncidentIntelligence(),
+    source: { kind: 'sample', reason },
   };
 }
 
@@ -356,7 +473,7 @@ async function readProblem(context, payload, { invokeService, sampleData, proble
   return toResolution(state);
 }
 
-async function changeProblem(request, kind, { problemStore }) {
+async function changeProblem(request, kind, { problemStore, objectStore }) {
   const decision = authorize(request?.context, 'jsm.queue');
   if (!decision.allowed) {
     return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
@@ -375,14 +492,20 @@ async function changeProblem(request, kind, { problemStore }) {
       summary: request.payload.summary || existing?.summary || '',
       ticketKey: request.payload.ticketKey,
     });
-    return toResolution(await problemStore.save(next));
+    return finishProblemWrite(problemStore, objectStore, next);
   }
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
   const payload = request.payload;
   const next = transition(kind, existing, payload);
-  return toResolution(await problemStore.save(next));
+  return finishProblemWrite(problemStore, objectStore, next);
+}
+
+async function finishProblemWrite(problemStore, objectStore, next) {
+  const saved = await problemStore.save(next);
+  await saveProblemIndexes(objectStore, saved);
+  return toResolution(saved);
 }
 
 function transition(kind, existing, payload) {
@@ -410,7 +533,7 @@ function transition(kind, existing, payload) {
   return submitReview(existing);
 }
 
-async function changeAction(request, problemStore, stage, actionWriter) {
+async function changeAction(request, problemStore, objectStore, stage, actionWriter) {
   const decision = authorize(request?.context, 'jsm.queue');
   if (!decision.allowed) {
     return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
@@ -428,7 +551,7 @@ async function changeAction(request, problemStore, stage, actionWriter) {
   }
   const staged = stage(existing, request.payload);
   const next = staged.execute ? await performAction(staged, actionWriter) : staged.state;
-  return toResolution(await problemStore.save(next));
+  return finishProblemWrite(problemStore, objectStore, next);
 }
 
 async function performAction(staged, writer) {

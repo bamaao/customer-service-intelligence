@@ -23,6 +23,8 @@ export const AgentWorkspace = () => {
   const [ticketKey, setTicketKey] = useState('');
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState([]);
+  const [groups, setGroups] = useState(null);
+  const [indexes, setIndexes] = useState(null);
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
@@ -58,13 +60,28 @@ export const AgentWorkspace = () => {
       return;
     }
     setHits([]);
+    setGroups(null);
     invoke('searchProblemEvidence', { problemId: id, query }).then((result) => {
       setHits(result?.hits || []);
+      setGroups(result?.byIndex || null);
+      if (result?.indexes) {
+        setIndexes(result.indexes);
+      }
       if (result?.source?.kind === 'sample') {
         setNotice(result.reason || 'jsm_not_connected');
+      } else {
+        setNotice('');
       }
     });
   };
+
+  const shownIndexes = indexes || (pack?.indexes || []).map((item) => ({
+    ...item,
+    connected: item.storage === 'adapter',
+  }));
+  const groupedHits = groups
+    ? ['keyword', 'vector', 'graph'].map((kind) => ({ kind, hits: groups[kind] || [] }))
+    : null;
 
   return (
     <Stack space="space.300">
@@ -92,7 +109,32 @@ export const AgentWorkspace = () => {
           {text('workspace.search')}
         </Button>
       </Inline>
-      {hits.length ? (
+      {groupedHits ? (
+        groupedHits.map((group) => (
+          <Stack key={group.kind} space="space.100">
+            <Heading size="small" as="h3">
+              {text(`workspace.indexName.${group.kind}`)}
+            </Heading>
+            {group.hits.length ? (
+              <List type="unordered">
+                {group.hits.map((hit) => (
+                  <ListItem key={`${group.kind}-${hit.source}-${hit.id}`}>
+                    <Text>
+                      {text('workspace.hit', {
+                        source: text(`workspace.source.${hit.source}`),
+                        title: text(hit.title),
+                        status: hit.status ? text(hit.status) : '',
+                      })}
+                    </Text>
+                  </ListItem>
+                ))}
+              </List>
+            ) : (
+              <Text>{text('workspace.noHits')}</Text>
+            )}
+          </Stack>
+        ))
+      ) : hits.length ? (
         <List type="unordered">
           {hits.map((hit) => (
             <ListItem key={`${hit.source}-${hit.id}`}>
@@ -111,9 +153,11 @@ export const AgentWorkspace = () => {
         <Heading size="small" as="h2">
           {text('workspace.indexes')}
         </Heading>
-        {(pack?.indexes || []).map((item) => (
+        {shownIndexes.map((item) => (
           <Inline key={item.kind} space="space.100" alignBlock="center">
-            <Lozenge appearance={item.storage === 'external' ? 'default' : 'inprogress'}>{text(`workspace.storage.${item.storage}`)}</Lozenge>
+            <Lozenge appearance={item.connected ? 'success' : 'default'}>
+              {text(item.connected ? 'workspace.connected' : 'workspace.notConnected')}
+            </Lozenge>
             <Text>{text(`workspace.index.${item.kind}`)}</Text>
           </Inline>
         ))}

@@ -272,11 +272,19 @@
     },
     "hit": "{source}：{title} {status}",
     "indexes": "检索索引",
+    "connected": "已接入",
+    "notConnected": "未接入",
+    "noHits": "没有命中",
     "sources": "证据来源",
+    "indexName": {
+      "keyword": "关键字",
+      "vector": "向量",
+      "graph": "图"
+    },
     "index": {
-      "keyword": "关键字索引，接在应用里",
-      "vector": "向量索引，存在 Forge Object Store",
-      "graph": "图索引，存在 Forge Object Store"
+      "keyword": "关键字索引，在应用里直接检索",
+      "vector": "向量索引。调查保存时写入对象存储，搜索从这份对象读回。",
+      "graph": "图索引。调查保存时写入对象存储，搜索沿已保存的边走一跳。"
     },
     "storage": {
       "adapter": "可替换",
@@ -289,6 +297,54 @@
       "bug": "Bug",
       "pull_request": "拉取请求",
       "hypothesis": "假设"
+    }
+  },
+  "incident": {
+    "couldNotLoad": "事件关联加载失败",
+    "unavailable": "事件智能暂时无法加载",
+    "loading": "正在加载事件关联",
+    "sampleTitle": "样例边界",
+    "sample": {
+      "jsm_not_connected": "应用还没有安装，这一页显示样例，没有写入索引。",
+      "permission_denied": "这个账号不能读取队列，这一页显示样例，没有写入索引。"
+    },
+    "correlationTitle": "关联不是结论",
+    "notRootCause": "这些关联来自已保存的工单、事件和 Bug。它们不是已确认根因。",
+    "metricIncidents": "事件记录",
+    "metricClusters": "相似聚类",
+    "metricLinks": "关联",
+    "clusters": "相似工单和问题",
+    "noClusters": "没有足够相似的工单或问题。",
+    "links": "事件、工单和 Bug",
+    "link": "{from} 与 {to}：{relation}",
+    "noLinks": "没有已保存的事件关联。",
+    "duplicates": "重复来源",
+    "duplicate": "{kind} {id} 出现在多个问题里。",
+    "noDuplicates": "没有重复的事件或 Bug 来源。",
+    "timeline": "事件记录顺序",
+    "timelineNote": "顺序来自已保存的问题编号和证据，不是发生时间。",
+    "timelineItem": "{id}：{summary}",
+    "noTimeline": "没有已保存的事件记录。",
+    "components": "组件",
+    "versionUnknown": "没有记录产品版本。",
+    "customerUnknown": "队列工单没有客户编号。受影响客户仍在客户 360 查看。",
+    "noComponents": "队列里的工单没有项目，不能标出组件。",
+    "records": "相关知识记录",
+    "record": "{title}，{status}",
+    "noRecords": "这些事件还没有知识记录。知识记录不是修复结论。",
+    "sampleTimeout": "API 请求超时",
+    "samplePool": "支付网关连接池告警",
+    "source": {
+      "jsm_ticket": "工单",
+      "problem": "问题",
+      "incident": "事件",
+      "bug": "Bug",
+      "component": "组件"
+    },
+    "relation": {
+      "incident_ticket": "事件与工单",
+      "bug_incident": "Bug 与事件",
+      "component": "组件"
     }
   },
   "placeholder": {

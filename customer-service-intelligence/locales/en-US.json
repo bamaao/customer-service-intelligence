@@ -272,11 +272,19 @@
     },
     "hit": "{source}: {title} {status}",
     "indexes": "Retrieval indexes",
+    "connected": "Connected",
+    "notConnected": "Not connected",
+    "noHits": "No hits",
     "sources": "Evidence sources",
+    "indexName": {
+      "keyword": "Keyword",
+      "vector": "Vector",
+      "graph": "Graph"
+    },
     "index": {
-      "keyword": "Keyword index, attached in the app",
-      "vector": "Vector index, stored in Forge Object Store",
-      "graph": "Graph index, stored in Forge Object Store"
+      "keyword": "Keyword index, searched in the app",
+      "vector": "Vector index. Saved to object storage when an investigation is stored, then read back on search.",
+      "graph": "Graph index. Saved to object storage when an investigation is stored. Search walks the stored edges one hop."
     },
     "storage": {
       "adapter": "Replaceable",
@@ -289,6 +297,54 @@
       "bug": "Bug",
       "pull_request": "Pull request",
       "hypothesis": "Hypothesis"
+    }
+  },
+  "incident": {
+    "couldNotLoad": "Incident correlation could not be loaded",
+    "unavailable": "Incident Intelligence is unavailable",
+    "loading": "Loading incident correlation",
+    "sampleTitle": "Sample boundary",
+    "sample": {
+      "jsm_not_connected": "The app is not installed, so this page shows a sample and did not write an index.",
+      "permission_denied": "This account cannot read the queue, so this page shows a sample and did not write an index."
+    },
+    "correlationTitle": "Correlation is not a conclusion",
+    "notRootCause": "These links come from saved tickets, incidents, and bugs. They are not a confirmed root cause.",
+    "metricIncidents": "Incident records",
+    "metricClusters": "Similar clusters",
+    "metricLinks": "Links",
+    "clusters": "Similar tickets and problems",
+    "noClusters": "No tickets or problems are similar enough.",
+    "links": "Incidents, tickets, and bugs",
+    "link": "{from} and {to}: {relation}",
+    "noLinks": "No saved incident links.",
+    "duplicates": "Repeated sources",
+    "duplicate": "{kind} {id} appears on more than one problem.",
+    "noDuplicates": "No incident or bug source is repeated.",
+    "timeline": "Incident record order",
+    "timelineNote": "The order comes from saved problem ids and evidence, not from when the incident happened.",
+    "timelineItem": "{id}: {summary}",
+    "noTimeline": "No saved incident records.",
+    "components": "Components",
+    "versionUnknown": "No product version is recorded.",
+    "customerUnknown": "Queue tickets have no customer id. Affected customers stay on Customer 360.",
+    "noComponents": "Queue tickets have no project, so no component is shown.",
+    "records": "Related knowledge records",
+    "record": "{title}, {status}",
+    "noRecords": "These incidents have no knowledge record. A knowledge record is not a fix.",
+    "sampleTimeout": "API request timeout",
+    "samplePool": "Payment gateway connection pool alert",
+    "source": {
+      "jsm_ticket": "Ticket",
+      "problem": "Problem",
+      "incident": "Incident",
+      "bug": "Bug",
+      "component": "Component"
+    },
+    "relation": {
+      "incident_ticket": "Incident and ticket",
+      "bug_incident": "Bug and incident",
+      "component": "Component"
     }
   },
   "placeholder": {

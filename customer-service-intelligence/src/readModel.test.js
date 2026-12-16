@@ -669,9 +669,154 @@ test('workspace search reads the stored problem and does not save another copy',
   assert.deepEqual(expanded.hits.map((hit) => hit.id), ['HYP-0001', 'EV-1']);
   assert.equal(expanded.hits[0].status, 'Under Investigation');
   assert.equal(found.indexes.find((item) => item.kind === 'vector').storage, 'object-store');
+  assert.equal(found.indexes.find((item) => item.kind === 'vector').connected, true);
   assert.equal(found.indexes.find((item) => item.kind === 'graph').storage, 'object-store');
+  assert.ok(found.byIndex.vector.some((hit) => hit.id === 'EV-1' && hit.via === 'vector'));
+  assert.ok(found.byIndex.graph.some((hit) => hit.id === 'HYP-0001' && hit.status === 'Under Investigation'));
   assert.equal(denied.source.kind, 'sample');
   assert.equal(denied.hits.length, 0);
+  assert.equal(denied.indexes.find((item) => item.kind === 'vector').connected, false);
+});
+
+test('opening a problem writes the vector and graph indexes', async () => {
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the investigation record');
+    },
+    sampleData,
+    problemStore: createMemoryProblemStore(),
+    objectStore,
+  });
+
+  await handlers.openProblem({
+    context: { installation: installed },
+    payload: { problemId: 'PRB-9', summary: 'Pool timeout', ticketKey: 'SD-1' },
+  });
+  const denied = await handlers.openProblem({
+    payload: { problemId: 'PRB-10', summary: 'Pool timeout', ticketKey: 'SD-2' },
+  });
+
+  assert.ok(await objectStore.get('csi-index-vector-PRB-9'));
+  assert.ok(await objectStore.get('csi-index-graph-PRB-9'));
+  assert.equal(denied.reason, 'jsm_not_connected');
+  assert.equal(await objectStore.get('csi-index-vector-PRB-10'), undefined);
+});
+
+test('incident intelligence reads stored indexes and does not confirm a hypothesis', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-1',
+    summary: 'Payment API timeout',
+    status: 'Investigation',
+    tickets: ['SD-1'],
+    steps: [],
+    hypotheses: [{ id: 'HYP-1', title: 'Pool exhaustion', status: 'Under Investigation', supporting: 'Pool timeout' }],
+    evidence: [
+      { id: 'EV-1', evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Pool timeout' },
+      { id: 'EV-2', evidenceType: 'bug', sourceObjectId: 'BUG-1', summary: 'Pool change' },
+    ],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  await problemStore.save({
+    id: 'PRB-2',
+    summary: 'Payment API timeout again',
+    status: 'Investigation',
+    tickets: ['SD-2'],
+    steps: [],
+    hypotheses: [],
+    evidence: [{ id: 'EV-3', evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Pool timeout again' }],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  let puts = 0;
+  const put = objectStore.put.bind(objectStore);
+  objectStore.put = async (key, body) => {
+    puts += 1;
+    return put(key, body);
+  };
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the incident record');
+    },
+    sampleData,
+    problemStore,
+    objectStore,
+    jira: countedQueue({
+      issues: [
+        { key: 'SD-1', summary: 'Payment API timeout', project: 'Payment API' },
+        { key: 'SD-2', summary: 'Payment API timeout again', project: 'Payment API' },
+        { key: 'SD-9', summary: 'Login authentication failed', project: 'Identity' },
+      ],
+    }),
+  });
+
+  const live = await handlers.getIncidentIntelligence({ context: { installation: installed } });
+  const storedGraph = JSON.parse(await objectStore.get('csi-index-graph-corpus'));
+  const sample = await handlers.getIncidentIntelligence({});
+  const kept = await problemStore.read('PRB-1');
+
+  assert.equal(live.source.kind, 'jsm');
+  assert.equal(live.indexes.find((item) => item.kind === 'vector').connected, true);
+  assert.equal(live.indexes.find((item) => item.kind === 'graph').connected, true);
+  assert.ok(storedGraph.edges.some((edge) => edge.relation === 'incident_ticket' && edge.to === 'INC-1'));
+  assert.equal(live.links.some((link) => link.relation === 'incident_ticket' && link.to === 'INC-1'), true);
+  assert.equal(live.duplicates[0].id, 'INC-1');
+  assert.equal(JSON.stringify(live).includes('Confirmed'), false);
+  assert.equal(kept.hypotheses[0].status, 'Under Investigation');
+  assert.equal(puts, 2);
+  assert.equal(sample.source.kind, 'sample');
+  assert.equal(sample.indexes.find((item) => item.kind === 'vector').connected, false);
+  assert.equal(puts, 2);
+});
+
+test('incident intelligence stays sample when the queue cannot be read', async () => {
+  const objectStore = createMemoryObjectStore();
+  let puts = 0;
+  objectStore.put = async () => {
+    puts += 1;
+  };
+  const handlers = createReadHandlers({
+    invokeService: async () => {
+      throw new Error('container is not the incident record');
+    },
+    sampleData,
+    problemStore: createMemoryProblemStore(),
+    objectStore,
+    jira: {
+      async count() {
+        const error = new Error('denied');
+        error.status = 403;
+        throw error;
+      },
+      async search() {
+        return [];
+      },
+    },
+  });
+
+  const result = await handlers.getIncidentIntelligence({ context: { installation: installed } });
+
+  assert.equal(result.source.reason, 'permission_denied');
+  assert.equal(puts, 0);
+});
+
+test('incident page calls its resolver', async () => {
+  const page = await readFile(path.join(root, 'frontend', 'IncidentIntelligence.jsx'), 'utf8');
+  const app = await readFile(path.join(root, 'frontend', 'index.jsx'), 'utf8');
+  assert.match(page, /getIncidentIntelligence/);
+  assert.match(app, /path === '\/incident-intelligence'/);
+  assert.match(app, /<IncidentIntelligence \/>/);
 });
 
 test('an uninstalled site does not write a problem', async () => {
@@ -710,6 +855,11 @@ test('workspace sample notice is translated', async () => {
     assert.equal(typeof messages.workspace.sampleTitle, 'string');
     assert.equal(typeof messages.workspace.sample.jsm_not_connected, 'string');
     assert.equal(typeof messages.workspace.sample.permission_denied, 'string');
+    assert.equal(typeof messages.workspace.connected, 'string');
+    assert.equal(typeof messages.workspace.notConnected, 'string');
+    assert.equal(typeof messages.incident.notRootCause, 'string');
+    assert.equal(typeof messages.incident.sample.jsm_not_connected, 'string');
+    assert.equal(typeof messages.incident.customerUnknown, 'string');
   }
 });
 
