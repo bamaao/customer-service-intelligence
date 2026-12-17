@@ -118,6 +118,14 @@ export const Customer360 = ({ customerId }) => {
     return <Spinner size="large" label={text('customer.loading')} />;
   }
 
+  if (!data.found && data.reason === 'no_organization') {
+    return (
+      <SectionMessage appearance="information" title={text('customer.noOrganization')}>
+        <Text>{text('customer.noOrganizationBody')}</Text>
+      </SectionMessage>
+    );
+  }
+
   if (!data.found && data.customers?.length) {
     return (
       <Stack space="space.200">

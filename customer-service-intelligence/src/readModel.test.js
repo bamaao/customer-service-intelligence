@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { invokeService } from '@forge/api';
 import * as sampleData from './sampleData.js';
 import { handler } from './index.js';
-import { createMemoryProblemStore } from './investigationState.js';
+import { createMemoryProblemStore, openProblem, proposeHypothesis, recordEvidence } from './investigationState.js';
 import { createMemoryObjectStore } from './objectStore.js';
 import { SERVICE_KEY, createReadHandlers } from './readModel.js';
 
@@ -94,8 +94,14 @@ test('missing container returns the same sample read model', async () => {
   });
 
   assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
+  const sampleTicket = sampleData.getTicketIntelligence('JSM-1024');
+  assert.equal(sampleTicket.ticket.evidence.some((item) => item.title === 'Code change'), true);
   assert.deepEqual(await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } }), {
-    ...sampleData.getTicketIntelligence('JSM-1024'),
+    ...sampleTicket,
+    ticket: {
+      ...sampleTicket.ticket,
+      evidence: sampleTicket.ticket.evidence.filter((item) => item.title !== 'Code change'),
+    },
     source: { kind: 'sample', reason: 'jsm_not_connected' },
     audit: [
       {
@@ -381,14 +387,54 @@ test('an installation builds customer and report figures from the queue and stor
   const report = await handlers.getManagementReport({ context });
 
   assert.equal(containerCalls, 0);
-  assert.equal(customer.source.kind, 'jsm');
-  assert.equal(customer.customer.risk.basis, 'customer.basisBreached');
-  assert.equal(customer.customer.risk.count, 2);
-  assert.equal(customer.customer.incidents[0].id, 'INC-1');
-  assert.equal(customer.customer.name, 'customer.serviceDesk');
+  assert.equal(customer.found, false);
+  assert.equal(customer.reason, 'no_organization');
+  assert.equal(customer.customer, undefined);
+  assert.equal(report.metrics.find((metric) => metric.key === 'sla').value, 2);
+  assert.equal(report.findings[0].basis, 'customer.basisBreached');
+  assert.equal(report.findings[0].count, 2);
   assert.equal(report.knowledgeStatuses[0].status, 'Pending review');
   assert.equal(report.findings.at(-1).confirmed, 0);
-  assert.doesNotMatch(JSON.stringify(customer.customer.risk), /probability|%/);
+  assert.doesNotMatch(JSON.stringify(report), /probability|%/);
+});
+
+test('an organization field names the customer and a reporter is not turned into a company', async () => {
+  const handlers = createReadHandlers({
+    sampleData,
+    problemStore: createMemoryProblemStore(),
+    jira: {
+      async count() {
+        return 1;
+      },
+      async search() {
+        return [
+          {
+            key: 'SD-1',
+            summary: 'Timeout',
+            priority: 'High',
+            project: 'Support',
+            organization: { id: 'org-1', name: 'Northwind' },
+            reporter: { accountId: 'acct-1', name: 'Ada' },
+          },
+          { key: 'SD-2', summary: 'Login', priority: 'Low', project: 'Support' },
+        ];
+      },
+    },
+  });
+  const named = await handlers.getCustomer360({
+    context: { installation: installed },
+    payload: { customerId: 'org-1' },
+  });
+  const directory = await handlers.getCustomer360({
+    context: { installation: installed },
+    payload: { customerId: 'acct-1' },
+  });
+
+  assert.equal(named.customer.name, 'Northwind');
+  assert.equal(named.customer.segment, 'customer.segmentOrganization');
+  assert.equal(directory.found, false);
+  assert.equal(directory.customers.some((item) => item.name === 'Ada'), false);
+  assert.equal(directory.customers.some((item) => item.name === 'Northwind'), true);
 });
 
 test('an installation reads the ticket, similar tickets, and confluence without a conclusion', async () => {
@@ -884,6 +930,7 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /engine: mysql/);
   assert.match(manifest, /objectStore:/);
   assert.match(manifest, /storageClass: standard/);
+  assert.doesNotMatch(manifest, /bitbucket|read:repository|read:pullrequest/i);
   assert.match(manifest, /avi:jira:created:issue/);
   assert.match(manifest, /index.onIssueCreated/);
 });
@@ -1058,6 +1105,7 @@ test('installed knowledge compiles stored problems instead of the container samp
 
   assert.equal(containerCalls, 0);
   assert.equal(view.compiled, true);
+  assert.equal(view.engine.synthesis, 'rules');
   assert.equal(view.engine.denseEmbedder, false);
   assert.equal(view.engine.indexes.includes('bm25'), true);
   assert.equal(JSON.stringify(view).includes('2486'), false);
@@ -1069,4 +1117,123 @@ test('installed knowledge compiles stored problems instead of the container samp
   assert.equal(searched.hits[0].sourceRefs.includes('PRB-7'), true);
   assert.equal(searched.expanded.some((page) => page.pageId === 'entities/http-504'), true);
   assert.equal(searched.engine.denseEmbedder, false);
+  assert.equal(searched.engine.synthesis, 'rules');
+});
+
+test('a supplied model distills the installed synthesis and a citation-free reply stays on rules', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [{ id: 'EV-1', sourceObjectId: 'SD-9', summary: '订单超时' }],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const handlers = createReadHandlers({
+    sampleData,
+    problemStore,
+    jira: { confluence: async () => [] },
+    model: {
+      complete(input) {
+        return `整理后的超时记录。[来源: ${input.locator}] [来源: ${input.evidence[0].id}]`;
+      },
+    },
+  });
+  const context = { installation: installed };
+  const cited = await handlers.getKnowledgeIntelligence({ context });
+  assert.equal(cited.engine.synthesis, 'model');
+
+  const refused = createReadHandlers({
+    sampleData,
+    problemStore,
+    jira: { confluence: async () => [] },
+    model: { complete: () => '没有引用的整理。' },
+  });
+  const rules = await refused.getKnowledgeIntelligence({ context });
+  assert.equal(rules.engine.synthesis, 'rules');
+});
+
+test('a gap search keeps hits pending until a person records one and does not confirm a hypothesis', async () => {
+  const problemStore = createMemoryProblemStore();
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'Payment timeout' });
+  state = recordEvidence(state, { evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Timeout incident' });
+  state = proposeHypothesis(state, { title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] });
+  await problemStore.save(state);
+  const handlers = createReadHandlers({
+    sampleData,
+    problemStore,
+    jira: {
+      search: async (jql) => (String(jql).includes('Bug') ? [{ key: 'BUG-9', summary: 'Pool timeout' }] : []),
+      confluence: async () => [],
+    },
+  });
+  const context = { installation: installed };
+  const searched = await handlers.searchProblemGap({
+    context,
+    payload: { problemId: 'PRB-7', gapId: 'GAP-check-bug' },
+  });
+  const hit = searched.problem.gapHits[0];
+
+  assert.equal(searched.problem.hypotheses[0].status, 'Proposed');
+  assert.equal(searched.problem.evidence.some((item) => item.sourceObjectId === 'BUG-9'), false);
+  assert.equal(hit.sourceObjectId, 'BUG-9');
+  assert.equal(hit.decision, 'pending');
+
+  const accepted = await handlers.decideProblemGap({
+    context,
+    payload: { problemId: 'PRB-7', hitId: hit.id, accept: true },
+  });
+  const reloaded = await problemStore.read('PRB-7');
+
+  assert.equal(accepted.problem.evidence.some((item) => item.sourceObjectId === 'BUG-9'), true);
+  assert.equal(accepted.problem.hypotheses[0].status, 'Proposed');
+  assert.equal(reloaded.gapHits[0].decision, 'accepted');
+  assert.equal(reloaded.hypotheses[0].status, 'Proposed');
+});
+
+test('an agent run is resumed from storage and records a hit only after approval', async () => {
+  const problemStore = createMemoryProblemStore();
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'Payment timeout' });
+  state = recordEvidence(state, { evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Timeout incident' });
+  state = proposeHypothesis(state, { title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] });
+  await problemStore.save(state);
+  const handlers = createReadHandlers({
+    sampleData,
+    problemStore,
+    jira: {
+      search: async (jql) => (String(jql).includes('Bug') ? [{ key: 'BUG-9', summary: 'Pool timeout' }] : [{ key: 'SD-3', summary: 'Payment timeout' }]),
+      confluence: async () => [{ id: '99', title: 'Timeout runbook', url: 'page:99' }],
+    },
+  });
+  const context = { installation: installed };
+  const started = await handlers.runAgent({ context, payload: { problemId: 'PRB-7' } });
+  const run = started.problem.agentRuns[0];
+  const pending = started.problem.gapHits.filter((hit) => hit.decision === 'pending');
+
+  assert.equal(run.status, 'awaiting_approval');
+  assert.equal(pending.length > 0, true);
+  assert.equal(started.problem.evidence.some((item) => item.sourceObjectId === 'BUG-9'), false);
+  assert.equal(started.problem.hypotheses[0].status, 'Proposed');
+
+  const resumed = await handlers.runAgent({ context, payload: { problemId: 'PRB-7' } });
+  assert.equal(resumed.problem.agentRuns.length, 1);
+  assert.equal(resumed.problem.gapHits.filter((hit) => hit.decision === 'pending').length, pending.length);
+
+  const approved = await handlers.decideAgentHit({
+    context,
+    payload: { problemId: 'PRB-7', runId: run.id, hitId: pending[0].id, accept: true },
+  });
+  const stored = await problemStore.read('PRB-7');
+  assert.equal(approved.problem.hypotheses[0].status, 'Proposed');
+  assert.equal(stored.agentRuns[0].id, run.id);
+  assert.equal(stored.gapHits.find((hit) => hit.id === pending[0].id).decision, 'accepted');
+  assert.equal(stored.hypotheses[0].status, 'Proposed');
 });

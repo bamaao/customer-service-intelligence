@@ -9,18 +9,23 @@ import {
   proposeHypothesis,
   proposeSolution,
   recordDiagnostic,
+  decideGapHit,
   recordEvidence,
   recordValidation,
+  decideAgentHit,
+  stageGapHits,
+  startAgentRun,
   stageAction,
   submitKnowledgeReview,
   submitReview,
   toResolution,
 } from './investigationState.js';
-import { customerFromFacts, managementFromFacts, reportersFromIssues } from './customerReport.js';
+import { customerFromFacts, managementFromFacts, organizationsFromIssues, reportersFromIssues } from './customerReport.js';
 import { customerServicePack, indexCatalog } from './domainPack.js';
 import { INCIDENT_INDEX_ID, prepareIncidentIndex, projectIncidentView } from './incidentView.js';
 import { createRetrievalIndex, documentsFromProblem, indexObjectKey, saveProblemIndexes } from './retrievalIndex.js';
 import { bugJql, buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
+import { hideCodeChanges } from './ticketView.js';
 import {
   compileCorpus,
   documentsFromProblems,
@@ -53,6 +58,8 @@ export function createReadHandlers({
   problemStore,
   objectStore,
   actionWriter,
+  model,
+  embedder,
 } = {}) {
   return {
     getServiceWorkspace: (request) =>
@@ -66,6 +73,11 @@ export function createReadHandlers({
     recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore, objectStore }),
     recordProblemReview: (request) => changeProblem(request, 'review', { problemStore, objectStore }),
     recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore, objectStore, now }),
+    searchProblemGap: (request) =>
+      searchProblemGap(request, { problemStore, objectStore, jira, model, embedder }),
+    decideProblemGap: (request) => changeProblem(request, 'gap-decision', { problemStore, objectStore }),
+    runAgent: (request) => runAgent(request, { problemStore, objectStore, jira, model, embedder }),
+    decideAgentHit: (request) => changeProblem(request, 'agent-decision', { problemStore, objectStore }),
     confirmProblemHypothesis: (request) => changeProblem(request, 'confirm', { problemStore, objectStore }),
     proposeProblemHypothesis: (request) => changeProblem(request, 'hypothesis', { problemStore, objectStore }),
     proposeProblemSolution: (request) => changeProblem(request, 'solution', { problemStore, objectStore }),
@@ -103,20 +115,111 @@ export function createReadHandlers({
     }),
     searchProblemEvidence: (request) => searchEvidence(request, { problemStore, objectStore }),
     getKnowledgeIntelligence: (request) =>
-      readKnowledge(request?.context, { jira, problemStore, objectStore }),
-    searchWiki: (request) => searchCompiledWiki(request, { jira, problemStore, objectStore }),
+      readKnowledge(request?.context, { jira, problemStore, objectStore, model, embedder }),
+    searchWiki: (request) => searchCompiledWiki(request, { jira, problemStore, objectStore, model, embedder }),
   };
 }
 
 const WIKI_CORPUS_KEY = 'csi-wiki-corpus';
 
-async function readKnowledge(context, dependencies) {
+async function runAgent(request, dependencies) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
+  }
+  const { problemStore, objectStore } = dependencies;
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const existing = await problemStore.read(problemId);
+  if (!existing) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  if ((existing.agentRuns || []).some((run) => run.status === 'awaiting_approval')) {
+    return toResolution(existing);
+  }
+  const hitsByGap = {};
+  for (const gap of (existing.gaps || []).filter((item) => item.status === 'Open' && item.kind !== 'human_confirmation')) {
+    hitsByGap[gap.id] = await collectGapHits(existing, gap.id, request.context, dependencies);
+  }
+  return finishProblemWrite(problemStore, objectStore, startAgentRun(existing, { hitsByGap }));
+}
+
+async function searchProblemGap(request, dependencies) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'sample', reason: decision.reason } };
+  }
+  const { problemStore, objectStore } = dependencies;
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const existing = await problemStore.read(problemId);
+  if (!existing) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  const hits = await collectGapHits(existing, request.payload?.gapId, request.context, dependencies);
+  return finishProblemWrite(problemStore, objectStore, stageGapHits(existing, { gapId: request.payload.gapId, hits }));
+}
+
+async function collectGapHits(state, gapId, context, dependencies) {
+  const gap = (state.gaps || []).find((item) => item.id === gapId);
+  if (!gap || gap.status !== 'Open' || gap.kind === 'human_confirmation') {
+    throw new Error('open gap was not found');
+  }
+  const queryText =
+    gap.kind === 'seek_contradiction'
+      ? state.hypotheses.find((item) => item.id === gap.hypothesisId)?.title || state.summary || state.id
+      : state.summary || state.id;
+  if (gap.kind === 'check_known_bug') {
+    return jiraHits(dependencies.jira, bugJql(queryText), 'bug');
+  }
+  if (gap.kind === 'link_ticket') {
+    const key = state.tickets?.[0];
+    return jiraHits(dependencies.jira, key ? similarJql(key, queryText) : null, 'ticket');
+  }
   const compiled = await compileInstalledWiki(context, dependencies);
+  if (!compiled.corpus) {
+    return [];
+  }
+  return hybridSearch(compiled.corpus, queryText, { embedder: dependencies.embedder })
+    .map((hit) => ({
+      evidenceType: 'knowledge',
+      sourceObjectId: (hit.sourceRefs || []).find((ref) => ref !== state.id) || '',
+      summary: hit.title,
+    }))
+    .filter((hit) => hit.sourceObjectId);
+}
+
+async function jiraHits(jira, jql, evidenceType) {
+  if (!jql || typeof jira?.search !== 'function') {
+    return [];
+  }
+  const found = await jira.search(jql, 5);
+  return (found || [])
+    .filter((issue) => issue?.key)
+    .map((issue) => ({
+      evidenceType,
+      sourceObjectId: issue.key,
+      summary: issue.summary || issue.key,
+    }));
+}
+
+async function readKnowledge(context, dependencies) {
+  const compiled = await compileInstalledWiki(context, { ...dependencies, model: dependencies.model });
   return compiled.view;
 }
 
 async function searchCompiledWiki(request, dependencies) {
-  const compiled = await compileInstalledWiki(request?.context, dependencies);
+  const compiled = await compileInstalledWiki(request?.context, { ...dependencies, model: dependencies.model });
   if (!compiled.corpus) {
     return {
       compiled: false,
@@ -128,14 +231,14 @@ async function searchCompiledWiki(request, dependencies) {
   const pageId = request?.payload?.pageId;
   return {
     compiled: true,
-    hits: hybridSearch(compiled.corpus, request?.payload?.query || ''),
+    hits: hybridSearch(compiled.corpus, request?.payload?.query || '', { embedder: dependencies.embedder }),
     page: pageId ? readWikiPage(compiled.corpus, pageId) : null,
     expanded: pageId ? expandLinks(compiled.corpus, pageId, 1) : [],
-    engine: { denseEmbedder: false, indexes: ['bm25', 'tfidf', 'link_graph'] },
+    engine: compiled.view.engine,
   };
 }
 
-async function compileInstalledWiki(context, { jira, problemStore, objectStore }) {
+async function compileInstalledWiki(context, { jira, problemStore, objectStore, model, embedder }) {
   const decision = authorize(context, 'jsm.queue');
   if (!decision.allowed) {
     return { corpus: null, view: emptyKnowledge(decision.reason) };
@@ -144,7 +247,7 @@ async function compileInstalledWiki(context, { jira, problemStore, objectStore }
   if (documents.length === 0) {
     return { corpus: null, view: emptyKnowledge('no_corpus') };
   }
-  const corpus = compileCorpus(documents);
+  const corpus = compileCorpus(documents, { model, embedder });
   if (typeof objectStore?.put === 'function') {
     await objectStore.put(WIKI_CORPUS_KEY, JSON.stringify(corpus));
   }
@@ -243,7 +346,7 @@ async function readTicket(context, payload, { invokeService, sampleData, now, ji
   const confluenceDecision = authorize(context, 'confluence.search');
   if (!issueDecision.allowed) {
     const body = await sampleTicket(ticketKey, invokeService, sampleData);
-    return stamped(body, { kind: 'sample', reason: issueDecision.reason }, [
+    return stamped(hideCodeChanges(body), { kind: 'sample', reason: issueDecision.reason }, [
       auditRecord({ action: 'read_ticket', decision: issueDecision, at }),
     ]);
   }
@@ -297,7 +400,7 @@ async function readTicket(context, payload, { invokeService, sampleData, now, ji
     action: 'read_confluence',
     at,
   });
-  return stamped(buildLiveTicket({ issue, similar: similar.items, pages: pages.items }), { kind: 'jsm' }, [
+  return stamped(hideCodeChanges(buildLiveTicket({ issue, similar: similar.items, pages: pages.items })), { kind: 'jsm' }, [
     auditRecord({ action: 'read_ticket', decision: { allowed: true }, at }),
     similar.audit,
     pages.audit,
@@ -522,32 +625,46 @@ async function readCustomer(context, payload, { invokeService, sampleData, jira,
   }
   const facts = await requireQueue(jira);
   const problems = await requireProblems(problemStore);
+  const organizations = organizationsFromIssues(facts.issues);
+  if (organizations.length > 0) {
+    return customerGroup(organizations, customerId, problems, 'customer.segmentOrganization');
+  }
   const reporters = reportersFromIssues(facts.issues);
   if (reporters.length > 0) {
-    const match = reporters.find((item) => item.id === customerId);
-    if (!match) {
-      return {
-        found: false,
-        customerId,
-        customers: reporters.map((item) => ({ id: item.id, name: item.name, open: item.issues.length })),
-        source: { kind: 'jsm' },
-      };
-    }
-    const keys = new Set(match.issues.map((item) => item.key));
-    const high = match.issues.filter((item) => item.priority === 'High' || item.priority === 'Highest').length;
-    return customerFromFacts({
-      customerId: match.id,
-      name: match.name,
-      segment: 'customer.segmentReporter',
-      open: match.issues.length,
-      high,
-      unassigned: null,
-      sla: null,
-      issues: match.issues,
-      problems: problems.filter((item) => (item.tickets || []).some((key) => keys.has(key))),
-    });
+    return customerGroup(reporters, customerId, problems, 'customer.segmentReporter');
   }
-  return customerFromFacts({ customerId, ...facts, problems });
+  return {
+    found: false,
+    reason: 'no_organization',
+    customerId,
+    customers: [],
+    source: { kind: 'jsm' },
+  };
+}
+
+function customerGroup(groups, customerId, problems, segment) {
+  const match = groups.find((item) => item.id === customerId);
+  if (!match) {
+    return {
+      found: false,
+      customerId,
+      customers: groups.map((item) => ({ id: item.id, name: item.name, open: item.issues.length })),
+      source: { kind: 'jsm' },
+    };
+  }
+  const keys = new Set(match.issues.map((item) => item.key));
+  const high = match.issues.filter((item) => item.priority === 'High' || item.priority === 'Highest').length;
+  return customerFromFacts({
+    customerId: match.id,
+    name: match.name,
+    segment,
+    open: match.issues.length,
+    high,
+    unassigned: null,
+    sla: null,
+    issues: match.issues,
+    problems: problems.filter((item) => (item.tickets || []).some((key) => keys.has(key))),
+  });
 }
 
 async function readReport(context, { invokeService, sampleData, jira, problemStore }) {
@@ -644,6 +761,16 @@ function transition(kind, existing, payload, now) {
   }
   if (kind === 'diagnostic') {
     return recordDiagnostic(existing);
+  }
+  if (kind === 'agent-decision') {
+    return decideAgentHit(existing, {
+      runId: payload.runId,
+      hitId: payload.hitId,
+      accept: payload.accept === true,
+    });
+  }
+  if (kind === 'gap-decision') {
+    return decideGapHit(existing, { hitId: payload.hitId, accept: payload.accept === true });
   }
   if (kind === 'evidence') {
     return recordEvidence(existing, {

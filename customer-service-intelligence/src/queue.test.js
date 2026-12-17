@@ -97,6 +97,8 @@ test('ticket text yields observations and not a conclusion', () => {
 });
 
 test('sla field errors are omitted and other queue errors propagate', async () => {
+  assert.equal(SLA_JQL, `${OPEN_JQL} AND "Time to resolution" = breached()`);
+  assert.doesNotMatch(SLA_JQL, /probability|predict/i);
   const calls = [];
   const jira = {
     count: async (jql) => {

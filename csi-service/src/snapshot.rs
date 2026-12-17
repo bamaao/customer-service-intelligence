@@ -29,6 +29,8 @@ pub struct Insight {
     pub title: String,
     pub summary: String,
     pub suggestion: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket_key: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -85,6 +87,8 @@ pub struct Ticket {
     pub evidence: Option<Vec<EvidenceItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conclusion: Option<Conclusion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -126,6 +130,8 @@ pub struct Problem {
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tickets: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -291,6 +297,7 @@ pub fn workspace() -> Workspace {
                 "Eight tickets in the last 24 hours show similar API timeout symptoms and may share one product component.",
             ),
             suggestion: text("Start problem correlation"),
+            ticket_key: Some(text("JSM-1024")),
         },
         source: DataSource {
             kind: text("sample"),
@@ -371,6 +378,7 @@ pub fn ticket(ticket_key: &str) -> TicketResponse {
                         "A recent connection pool configuration change may have exhausted connections and caused API timeouts.",
                     ),
                 }),
+                problem_id: Some(text("PRB-00128")),
             }),
         };
     }
@@ -395,6 +403,7 @@ pub fn ticket(ticket_key: &str) -> TicketResponse {
                 understanding: None,
                 evidence: None,
                 conclusion: None,
+                problem_id: None,
             }),
         },
         None => TicketResponse {
@@ -414,6 +423,7 @@ pub fn problem(problem_id: &str) -> ProblemResponse {
                 id: text("PRB-00128"),
                 summary: None,
                 status: Some(text("Investigation")),
+                customer_id: Some(text("acme")),
                 tickets: Some(vec![text("JSM-1024"), text("JSM-1025"), text("JSM-1030")]),
                 steps: Some(vec![
                     Step {
@@ -494,6 +504,7 @@ pub fn problem(problem_id: &str) -> ProblemResponse {
                 id: text(problem_id),
                 summary: Some(text(summary)),
                 status: None,
+                customer_id: None,
                 tickets: None,
                 steps: None,
                 hypotheses: None,

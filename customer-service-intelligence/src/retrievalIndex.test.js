@@ -79,6 +79,8 @@ test('vector and graph indexes are saved in object storage and searched from tha
   const graphHits = await reloadedGraph.search('exhaustion');
 
   assert.equal(vector.storage, 'object-store');
+  assert.equal(storedVector.vectorKind, 'term-hash');
+  assert.notEqual(storedVector.vectorKind, 'dense');
   assert.ok(storedVector.entries.every((entry) => Array.isArray(entry.vector) && entry.vector.length > 0));
   assert.deepEqual(vectorHits.map((hit) => hit.id), ['EV-0001', 'HYP-0001']);
   assert.equal(vectorHits[1].status, 'Under Investigation');

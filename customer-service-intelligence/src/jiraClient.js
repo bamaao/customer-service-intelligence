@@ -39,6 +39,21 @@ export function normalizeIssue(issue) {
           },
         }
       : {}),
+    ...organizationFrom(fields.organization),
+  };
+}
+
+function organizationFrom(value) {
+  const organization = Array.isArray(value) ? value[0] : value;
+  const id = organization?.id || organization?.name;
+  if (!id) {
+    return {};
+  }
+  return {
+    organization: {
+      id: String(id),
+      name: organization.name || String(id),
+    },
   };
 }
 

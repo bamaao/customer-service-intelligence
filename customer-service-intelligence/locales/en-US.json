@@ -32,11 +32,10 @@
     "incidentIntelligenceDescription": "Similar symptoms, affected components, and correlation across tickets are analyzed here.",
     "knowledgeIntelligence": "Knowledge Intelligence",
     "knowledgeIntelligenceDescription": "Knowledge search, evidence traceability, and review before publish happen here.",
-    "pageRelationships": "Page relationships",
     "analytics": "Analytics & Reports",
     "analyticsDescription": "Ticket trends, SLA, repeat problems, and resolution outcomes are shown here.",
     "agentWorkspace": "Agent Workspace",
-    "agentWorkspaceDescription": "Start or resume an investigation. This page does not keep the only copy of that state.",
+    "agentWorkspaceDescription": "Run an investigation from stored gaps. Approval waits in storage, not only on this page.",
     "couldNotOpen": "Could not open page navigation",
     "unavailable": "Page navigation is unavailable",
     "opening": "Opening workspace"
@@ -159,6 +158,10 @@
     "duplicateBug": "A similar bug already exists: {keys}. Link it instead of creating another.",
     "bugSummaryRequired": "The bug summary does not have enough words to check for duplicates, so nothing was created.",
     "gaps": "Evidence gaps",
+    "searchGap": "Search this gap",
+    "recordHit": "Record this hit",
+    "declineHit": "Do not record",
+    "pendingHit": "{id}: {summary}. This hit is not evidence until you record it.",
     "relationships": "Relationships",
     "relationItem": "{relation}: {to}",
     "relation": {
@@ -221,7 +224,9 @@
     "reviewTitle": "Submitted for human review",
     "reviewMessage": "The problem stays in Investigation. Hypotheses will not be written as a confirmed root cause until review is complete.",
     "reviewButton": "Submit for human review",
-    "viewEvidence": "View full evidence"
+    "viewEvidence": "View full evidence",
+    "openCustomer": "View customer impact",
+    "openKnowledge": "Capture the resolution"
   },
   "customer": {
     "couldNotLoad": "Could not load the customer view",
@@ -245,6 +250,9 @@
     "serviceDesk": "Service desk",
     "segmentQueue": "Visible service desk queue",
     "segmentReporter": "Ticket reporter",
+    "segmentOrganization": "Customer organization",
+    "noOrganization": "No customer organization",
+    "noOrganizationBody": "These tickets have no organization field, so this page does not invent a customer company.",
     "reporters": "Reporters",
     "reporterDirectory": "Tickets with a reporter are separated by reporter. Tickets without a reporter are not turned into a customer.",
     "planVisible": "Tickets the signed-in user can read",
@@ -310,6 +318,7 @@
     "stepIndex": "Retrieval index",
     "stepCount": "{count}",
     "stepIndexLive": "BM25, TF-IDF, link graph",
+    "stepIndexDense": "BM25, dense vectors, and the link graph",
     "stepNotRun": "Not run",
     "pageActive": "Compiled",
     "searchTitle": "Search compiled pages",
@@ -321,19 +330,14 @@
       "no_corpus": "There are no investigation records to compile."
     }
   },
-  "relationship": {
-    "title": "How the pages relate",
-    "intro": "These five pages are one workflow, not a set of independent features:",
-    "entry": "Entry point for service work",
-    "understand": "Understand the ticket, retrieve evidence, and find links",
-    "impact": "Customer impact and service status",
-    "capture": "Capture resolution experience and update knowledge",
-    "next": "Next step",
-    "engineTitle": "Problem Resolution Engine",
-    "engine": "Problem correlation → root-cause analysis → solution → validation"
-  },
   "workspace": {
-    "entry": "This is a form for opening an investigation and searching. It is not an agent that runs tasks on its own. Search reads keyword, term-hash, and string-contains hits from that record, and it also searches the compiled wiki.",
+    "entry": "Run the open evidence gaps for a stored problem. Hits stay pending until you approve them, and approval does not confirm a hypothesis. Run again after a reload to resume the same stored approval.",
+    "run": "Run investigation",
+    "approve": "Approve and record",
+    "reject": "Reject",
+    "awaiting": "Waiting for approval",
+    "runCompleted": "This run is complete",
+    "noPending": "There is nothing waiting for approval.",
     "problemId": "Problem id",
     "ticketKey": "Ticket key",
     "query": "Search evidence",

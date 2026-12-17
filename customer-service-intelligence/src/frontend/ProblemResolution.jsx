@@ -318,13 +318,36 @@ export const ProblemResolution = ({ problemId }) => {
           <Heading size="small" as="h2">
             {text('problem.gaps')}
           </Heading>
-          <List type="unordered">
-            {problem.gaps.map((gap) => (
-              <ListItem key={gap.id}>
+          {problem.gaps.map((gap) => {
+            const pending = (problem.gapHits || []).filter((hit) => hit.gapId === gap.id && hit.decision === 'pending');
+            return (
+              <Stack key={gap.id} space="space.100">
                 <Text>{text(gap.detail)}</Text>
-              </ListItem>
-            ))}
-          </List>
+                {persisted && gap.status === 'Open' && gap.kind !== 'human_confirmation' ? (
+                  <Button appearance="default" onClick={() => run('searchProblemGap', { problemId, gapId: gap.id })}>
+                    {text('problem.searchGap')}
+                  </Button>
+                ) : null}
+                {pending.map((hit) => (
+                  <Inline key={hit.id} space="space.100" alignBlock="center" shouldWrap>
+                    <Text>{text('problem.pendingHit', { id: hit.sourceObjectId, summary: hit.summary })}</Text>
+                    <Button
+                      appearance="primary"
+                      onClick={() => run('decideProblemGap', { problemId, hitId: hit.id, accept: true })}
+                    >
+                      {text('problem.recordHit')}
+                    </Button>
+                    <Button
+                      appearance="subtle"
+                      onClick={() => run('decideProblemGap', { problemId, hitId: hit.id, accept: false })}
+                    >
+                      {text('problem.declineHit')}
+                    </Button>
+                  </Inline>
+                ))}
+              </Stack>
+            );
+          })}
         </Stack>
       ) : null}
 
@@ -765,6 +788,17 @@ export const ProblemResolution = ({ problemId }) => {
           </Button>
           <Button appearance="subtle" onClick={() => navigate(`/ticket-intelligence/${evidenceTicket}`)}>
             {text('problem.viewEvidence')}
+          </Button>
+          {problem.customerId ? (
+            <Button
+              appearance="subtle"
+              onClick={() => navigate(`/customer-360/${encodeURIComponent(problem.customerId)}`)}
+            >
+              {text('problem.openCustomer')}
+            </Button>
+          ) : null}
+          <Button appearance="subtle" onClick={() => navigate('/knowledge-base')}>
+            {text('problem.openKnowledge')}
           </Button>
         </Inline>
         {notices.map((notice) => (

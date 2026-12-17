@@ -15,7 +15,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       if (problem.rows.length === 0) {
         return null;
       }
-      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations] =
+      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations, gapHits, agentRuns, agentSteps] =
         await Promise.all([
         query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
         query(
@@ -81,6 +81,17 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         query(
           sql,
           'SELECT hypothesis_id, confirmer, basis FROM hypothesis_confirmations WHERE problem_id = ? ORDER BY hypothesis_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT hit_id, gap_id, evidence_type, source_object_id, summary, decision FROM gap_hits WHERE problem_id = ? ORDER BY hit_id',
+          problemId,
+        ),
+        query(sql, 'SELECT run_id, status FROM agent_runs WHERE problem_id = ? ORDER BY run_id', problemId),
+        query(
+          sql,
+          'SELECT run_id, step_id, gap_id, status, hit_ids FROM agent_steps WHERE problem_id = ? ORDER BY step_id',
           problemId,
         ),
       ]);
@@ -175,6 +186,26 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           detail: item.detail,
           ...(item.hypothesis_id ? { hypothesisId: item.hypothesis_id } : {}),
         })),
+        gapHits: gapHits.rows.map((item) => ({
+          id: item.hit_id,
+          gapId: item.gap_id,
+          evidenceType: item.evidence_type,
+          sourceObjectId: item.source_object_id,
+          summary: item.summary,
+          decision: item.decision,
+        })),
+        agentRuns: agentRuns.rows.map((run) => ({
+          id: run.run_id,
+          status: run.status,
+          steps: agentSteps.rows
+            .filter((step) => step.run_id === run.run_id)
+            .map((step) => ({
+              id: step.step_id,
+              gapId: step.gap_id,
+              status: step.status,
+              hitIds: step.hit_ids ? String(step.hit_ids).split(',') : [],
+            })),
+        })),
       };
     },
     async save(state) {
@@ -193,6 +224,9 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM evidence_provenance WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problem_relationships WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM investigation_gaps WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM gap_hits WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM agent_steps WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM agent_runs WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM hypothesis_confirmations WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
       await query(
@@ -361,6 +395,40 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.detail,
           item.hypothesisId ?? null,
         );
+      }
+      for (const item of state.gapHits || []) {
+        await query(
+          sql,
+          'INSERT INTO gap_hits (problem_id, hit_id, gap_id, evidence_type, source_object_id, summary, decision) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.gapId,
+          item.evidenceType,
+          item.sourceObjectId,
+          item.summary,
+          item.decision,
+        );
+      }
+      for (const run of state.agentRuns || []) {
+        await query(
+          sql,
+          'INSERT INTO agent_runs (problem_id, run_id, status) VALUES (?, ?, ?)',
+          problemId,
+          run.id,
+          run.status,
+        );
+        for (const step of run.steps || []) {
+          await query(
+            sql,
+            'INSERT INTO agent_steps (problem_id, run_id, step_id, gap_id, status, hit_ids) VALUES (?, ?, ?, ?, ?, ?)',
+            problemId,
+            run.id,
+            step.id,
+            step.gapId,
+            step.status,
+            (step.hitIds || []).join(','),
+          );
+        }
       }
       for (const item of state.audit) {
         await query(

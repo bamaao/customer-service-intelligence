@@ -57,6 +57,72 @@ test('a problem compiles into linked wiki pages and hybrid search returns that s
   assert.equal(JSON.stringify(view).includes('2486'), false);
 });
 
+test('a model distills the synthesis and keeps source citations, otherwise rules stay', () => {
+  const cited = compileCorpus([source], {
+    model: {
+      complete(input) {
+        return `超时发生在升级之后。[来源: ${input.locator}] [来源: ${input.evidence[0].id}]`;
+      },
+    },
+  });
+  const synthesis = readWikiPage(cited, 'syntheses/PRB-7');
+  assert.equal(synthesis.distillation, 'model');
+  assert.match(synthesis.body, /\[来源: PRB-7\]/);
+  assert.match(synthesis.body, /\[来源: SD-9\]/);
+  assert.equal(projectKnowledge(cited).engine.synthesis, 'model');
+
+  const dropped = compileCorpus([source], {
+    model: {
+      complete() {
+        return '连接池可能耗尽。';
+      },
+    },
+  });
+  const fallback = readWikiPage(dropped, 'syntheses/PRB-7');
+  assert.equal(fallback.distillation, 'rules');
+  assert.match(fallback.body, /来源记录的事实/);
+  assert.match(fallback.body, /SD-9/);
+  assert.equal(projectKnowledge(dropped).engine.synthesis, 'rules');
+
+  const rules = compileCorpus([source]);
+  assert.equal(readWikiPage(rules, 'syntheses/PRB-7').distillation, 'rules');
+  assert.equal(projectKnowledge(rules).engine.synthesis, 'rules');
+});
+
+test('only a dense embedder is labeled dense and joins bm25 plus the link graph', () => {
+  const embedder = {
+    kind: 'dense',
+    embed(text) {
+      return String(text).includes('504') ? [1, 0] : [0, 1];
+    },
+  };
+  const corpus = compileCorpus(
+    [
+      source,
+      { id: 'PRB-8', source: 'problem', title: '登录失败', text: '密码重置后无法登录。', locator: 'PRB-8', evidence: [], hypotheses: [] },
+    ],
+    { embedder },
+  );
+  const page = readWikiPage(corpus, 'sources/PRB-7');
+  const view = projectKnowledge(corpus);
+  const hits = hybridSearch(corpus, '504', { embedder });
+
+  assert.equal(page.vectorKind, 'dense');
+  assert.deepEqual(page.vector, [1, 0]);
+  assert.equal(corpus.indexes.denseEmbedder, true);
+  assert.equal(view.engine.denseEmbedder, true);
+  assert.equal(view.engine.indexes.includes('bm25'), true);
+  assert.equal(view.engine.indexes.includes('dense'), true);
+  assert.equal(view.engine.indexes.includes('link_graph'), true);
+  assert.equal(hits[0].sourceRefs.includes('PRB-7'), true);
+  assert.equal(hits.some((hit) => hit.pageId === 'entities/SD-9'), true);
+
+  const hashed = compileCorpus([source], { embedder: { kind: 'term-hash', embed: () => [1, 0, 0] } });
+  assert.equal(hashed.indexes.denseEmbedder, false);
+  assert.equal(readWikiPage(hashed, 'sources/PRB-7').vector, undefined);
+  assert.equal(projectKnowledge(hashed).engine.indexes.includes('dense'), false);
+});
+
 test('an empty corpus is not presented as a compiled wiki', () => {
   const view = emptyKnowledge('no_corpus');
   assert.equal(view.compiled, false);

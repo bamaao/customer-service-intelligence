@@ -53,6 +53,149 @@ export function submitReview(state) {
   );
 }
 
+export function stageGapHits(state, { gapId, hits = [] } = {}) {
+  const gap = (state.gaps || []).find((item) => item.id === gapId);
+  if (!gap || gap.status !== 'Open' || gap.kind === 'human_confirmation') {
+    throw new Error('open gap was not found');
+  }
+  const allowed = gap.kind === 'link_ticket' ? new Set(['ticket']) : new Set(['incident', 'bug', 'knowledge']);
+  return note(
+    state,
+    'gap_search',
+    'Search an evidence gap',
+    'gap_search_recorded',
+    'Retrieved gap hits for a person to accept. Hypotheses stay unconfirmed.',
+    (next) => {
+      const current = next.gapHits || [];
+      const additions = [];
+      for (const hit of hits) {
+        if (!allowed.has(hit?.evidenceType)) {
+          continue;
+        }
+        const sourceObjectId = typeof hit.sourceObjectId === 'string' ? hit.sourceObjectId.trim() : '';
+        const summary = typeof hit.summary === 'string' ? hit.summary.trim() : '';
+        if (!sourceObjectId || !summary) {
+          continue;
+        }
+        if (
+          current.some((item) => item.gapId === gapId && item.sourceObjectId === sourceObjectId) ||
+          additions.some((item) => item.sourceObjectId === sourceObjectId)
+        ) {
+          continue;
+        }
+        additions.push({
+          id: sequenceId('HIT', current.length + additions.length + 1),
+          gapId,
+          evidenceType: hit.evidenceType,
+          sourceObjectId,
+          summary,
+          decision: 'pending',
+        });
+      }
+      next.gapHits = [...current, ...additions];
+    },
+  );
+}
+
+export function decideGapHit(state, { hitId, accept } = {}) {
+  const hit = (state.gapHits || []).find((item) => item.id === hitId && item.decision === 'pending');
+  if (!hit) {
+    throw new Error('pending hit was not found');
+  }
+  if (!accept) {
+    return note(
+      state,
+      'gap_decision',
+      'Decline a retrieved hit',
+      'gap_hit_declined',
+      'A person declined a retrieved hit. It was not recorded as evidence.',
+      (next) => {
+        next.gapHits.find((item) => item.id === hitId).decision = 'declined';
+      },
+    );
+  }
+  const recorded =
+    hit.evidenceType === 'ticket'
+      ? linkTicket(state, hit.sourceObjectId)
+      : recordEvidence(state, {
+          evidenceType: hit.evidenceType,
+          sourceObjectId: hit.sourceObjectId,
+          summary: hit.summary,
+        });
+  const next = copy(recorded);
+  const gap = (state.gaps || []).find((item) => item.id === hit.gapId);
+  const saved = next.gapHits.find((item) => item.id === hitId);
+  saved.decision = 'accepted';
+  if (gap?.kind === 'seek_contradiction' && gap.hypothesisId && hit.evidenceType !== 'ticket') {
+    const hypothesis = next.hypotheses.find((item) => item.id === gap.hypothesisId);
+    const evidence = next.evidence.find((item) => item.sourceObjectId === hit.sourceObjectId);
+    if (hypothesis && evidence && hypothesis.status !== 'Confirmed') {
+      if (!hypothesis.contradictingEvidenceIds.includes(evidence.id)) {
+        hypothesis.contradictingEvidenceIds.push(evidence.id);
+        hypothesis.contradicting = [hypothesis.contradicting, evidence.summary].filter(Boolean).join(' ');
+      }
+      if (hypothesis.status === 'Proposed') {
+        hypothesis.status = 'Under Investigation';
+      }
+    }
+  }
+  return syncGaps(next);
+}
+
+export function startAgentRun(state, { hitsByGap = {} } = {}) {
+  if ((state.agentRuns || []).some((run) => run.status === 'awaiting_approval')) {
+    return syncGaps(copy(state));
+  }
+  const gaps = (state.gaps || []).filter((gap) => gap.status === 'Open' && gap.kind !== 'human_confirmation');
+  let cursor = state;
+  const steps = [];
+  for (const gap of gaps) {
+    const before = new Set((cursor.gapHits || []).map((hit) => hit.id));
+    cursor = stageGapHits(cursor, { gapId: gap.id, hits: hitsByGap[gap.id] || [] });
+    const hitIds = (cursor.gapHits || [])
+      .filter((hit) => hit.gapId === gap.id && !before.has(hit.id))
+      .map((hit) => hit.id);
+    steps.push({
+      id: sequenceId('STP', steps.length + 1),
+      gapId: gap.id,
+      status: hitIds.length ? 'awaiting_approval' : 'completed',
+      hitIds,
+    });
+  }
+  const next = copy(cursor);
+  next.agentRuns = [
+    ...(cursor.agentRuns || []),
+    {
+      id: sequenceId('RUN', (state.agentRuns || []).length + 1),
+      status: steps.some((step) => step.status === 'awaiting_approval') ? 'awaiting_approval' : 'completed',
+      steps,
+    },
+  ];
+  return syncGaps(next);
+}
+
+export function decideAgentHit(state, { runId, hitId, accept } = {}) {
+  const run = (state.agentRuns || []).find((item) => item.id === runId);
+  if (!run || run.status !== 'awaiting_approval') {
+    throw new Error('agent run is not awaiting approval');
+  }
+  const step = run.steps.find((item) => item.status === 'awaiting_approval' && item.hitIds.includes(hitId));
+  if (!step) {
+    throw new Error('pending hit was not found');
+  }
+  const decided = decideGapHit(state, { hitId, accept });
+  const next = copy(decided);
+  const saved = next.agentRuns.find((item) => item.id === runId);
+  for (const item of saved.steps) {
+    const hits = (next.gapHits || []).filter((hit) => item.hitIds.includes(hit.id));
+    if (hits.length === 0 || hits.every((hit) => hit.decision !== 'pending')) {
+      item.status = 'completed';
+    }
+  }
+  saved.status = saved.steps.some((item) => item.status === 'awaiting_approval') ? 'awaiting_approval' : 'completed';
+  return syncGaps(next);
+}
+
 export function recordEvidence(state, {
   evidenceType,
   sourceObjectId,
@@ -433,6 +576,8 @@ export function toResolution(state) {
       audit: current.audit,
       recommendedActions: current.recommendedActions,
       gaps: current.gaps,
+      gapHits: current.gapHits || [],
+      agentRuns: current.agentRuns || [],
       relationships: current.relationships,
     },
   };
@@ -458,6 +603,8 @@ function blank(problemId, summary) {
     audit: [],
     recommendedActions: [],
     gaps: [],
+    gapHits: [],
+    agentRuns: [],
     relationships: [],
   };
 }
@@ -538,6 +685,11 @@ function copy(state) {
     audit: state.audit.map((item) => ({ ...item })),
     recommendedActions: [...(state.recommendedActions || [])],
     gaps: (state.gaps || []).map((item) => ({ ...item })),
+    gapHits: (state.gapHits || []).map((item) => ({ ...item })),
+    agentRuns: (state.agentRuns || []).map((run) => ({
+      ...run,
+      steps: (run.steps || []).map((step) => ({ ...step, hitIds: [...(step.hitIds || [])] })),
+    })),
     relationships: (state.relationships || []).map((item) => ({ ...item })),
   };
 }

@@ -26,12 +26,6 @@ const PRIORITY_APPEARANCE = {
   Medium: 'neutral',
 };
 
-const ACTIONS = [
-  { labelKey: 'ticket.viewRelated', appearance: 'default', path: '/incident-intelligence' },
-  { labelKey: 'ticket.startAnalysis', appearance: 'primary', path: '/problem-resolution/PRB-00128' },
-  { labelKey: 'ticket.recommendSolution', appearance: 'subtle', path: '/knowledge-base' },
-];
-
 const headerStyles = xcss({
   borderBottomColor: 'color.border',
   borderBottomStyle: 'solid',
@@ -196,6 +190,22 @@ export const TicketIntelligence = ({ ticketKey }) => {
   const sections = ticketSections(ticket);
   const hasBody =
     sections.description || sections.understanding || sections.evidence || sections.conclusion;
+  const canContinue = Boolean(ticket.problemId) || data.source?.kind === 'jsm';
+  const openInvestigation = () => {
+    if (ticket.problemId) {
+      navigate(`/problem-resolution/${ticket.problemId}`);
+      return;
+    }
+    invoke('openProblem', {
+      problemId: `PRB-${ticket.key}`,
+      ticketKey: ticket.key,
+      summary: ticket.summary,
+    }).then((result) => {
+      if (result?.found && result.source?.kind === 'sql') {
+        navigate(`/problem-resolution/PRB-${ticket.key}`);
+      }
+    });
+  };
 
   if (!hasBody) {
     return (
@@ -213,21 +223,8 @@ export const TicketIntelligence = ({ ticketKey }) => {
     <Stack space="space.300">
       {sampleBanner}
       <TicketHeader ticket={ticket} />
-      {data.source?.kind === 'jsm' ? (
-        <Button
-          appearance="primary"
-          onClick={() => {
-            invoke('openProblem', {
-              problemId: `PRB-${ticket.key}`,
-              ticketKey: ticket.key,
-              summary: ticket.summary,
-            }).then((result) => {
-              if (result?.found && result.source?.kind === 'sql') {
-                navigate(`/problem-resolution/PRB-${ticket.key}`);
-              }
-            });
-          }}
-        >
+      {canContinue && !sections.conclusion ? (
+        <Button appearance="primary" onClick={openInvestigation}>
           {text('ticket.startAnalysis')}
         </Button>
       ) : null}
@@ -268,17 +265,11 @@ export const TicketIntelligence = ({ ticketKey }) => {
             <Stack space="space.150">
               <Lozenge appearance="warning">{text(ticket.conclusion.status)}</Lozenge>
               <Text>{text(ticket.conclusion.text)}</Text>
-              <Inline space="space.100" alignBlock="center" shouldWrap>
-                {ACTIONS.map((action) => (
-                  <Button
-                    key={action.labelKey}
-                    appearance={action.appearance}
-                    onClick={() => navigate(action.path)}
-                  >
-                    {text(action.labelKey)}
-                  </Button>
-                ))}
-              </Inline>
+              {canContinue ? (
+                <Button appearance="primary" onClick={openInvestigation}>
+                  {text('ticket.startAnalysis')}
+                </Button>
+              ) : null}
             </Stack>
           </Box>
         </Stack>

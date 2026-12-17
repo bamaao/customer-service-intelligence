@@ -20,6 +20,25 @@ export function riskFromFacts({ sla, high, unassigned, problems = [] } = {}) {
   return { label: 'customer.riskClear', basis: 'customer.basisClear', count: 0, tone: 'success' };
 }
 
+export function organizationsFromIssues(issues = []) {
+  const groups = new Map();
+  for (const issue of issues) {
+    const organization = issue.organization;
+    const id = organization?.id || organization?.name;
+    if (!id) {
+      continue;
+    }
+    const current = groups.get(id) || {
+      id,
+      name: organization.name || id,
+      issues: [],
+    };
+    current.issues.push(issue);
+    groups.set(id, current);
+  }
+  return [...groups.values()];
+}
+
 export function reportersFromIssues(issues = []) {
   const groups = new Map();
   for (const issue of issues) {

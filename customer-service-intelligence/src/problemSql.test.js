@@ -164,6 +164,84 @@ test('solution criteria and evidence links are stored with the hypothesis', asyn
   assert.equal(gap.params[1], 'GAP-link-ticket');
 });
 
+test('an agent run reloads from sql with its pending approval', async () => {
+  const tables = { runs: [], steps: [], hits: [] };
+  const sql = {
+    prepare(query) {
+      return {
+        bindParams(...params) {
+          return {
+            execute: async () => {
+              if (query.startsWith('INSERT INTO agent_runs')) {
+                tables.runs.push({ run_id: params[1], status: params[2] });
+              }
+              if (query.startsWith('INSERT INTO agent_steps')) {
+                tables.steps.push({
+                  run_id: params[1],
+                  step_id: params[2],
+                  gap_id: params[3],
+                  status: params[4],
+                  hit_ids: params[5],
+                });
+              }
+              if (query.startsWith('INSERT INTO gap_hits')) {
+                tables.hits.push({
+                  hit_id: params[1],
+                  gap_id: params[2],
+                  evidence_type: params[3],
+                  source_object_id: params[4],
+                  summary: params[5],
+                  decision: params[6],
+                });
+              }
+              if (query.includes('FROM problems WHERE')) {
+                return { rows: [{ problem_id: 'PRB-7', summary: 'Timeouts', status: 'Investigation' }] };
+              }
+              if (query.includes('FROM agent_runs')) return { rows: tables.runs };
+              if (query.includes('FROM agent_steps')) return { rows: tables.steps };
+              if (query.includes('FROM gap_hits')) return { rows: tables.hits };
+              return { rows: [] };
+            },
+          };
+        },
+      };
+    },
+  };
+  const store = createSqlProblemStore(sql, async () => {});
+  await store.save({
+    id: 'PRB-7',
+    summary: 'Timeouts',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    tasks: [],
+    audit: [],
+    gapHits: [
+      {
+        id: 'HIT-0001',
+        gapId: 'GAP-check-bug',
+        evidenceType: 'bug',
+        sourceObjectId: 'BUG-9',
+        summary: 'Pool',
+        decision: 'pending',
+      },
+    ],
+    agentRuns: [
+      {
+        id: 'RUN-0001',
+        status: 'awaiting_approval',
+        steps: [{ id: 'STP-0001', gapId: 'GAP-check-bug', status: 'awaiting_approval', hitIds: ['HIT-0001'] }],
+      },
+    ],
+  });
+  const loaded = await store.read('PRB-7');
+  assert.equal(loaded.agentRuns[0].status, 'awaiting_approval');
+  assert.deepEqual(loaded.agentRuns[0].steps[0].hitIds, ['HIT-0001']);
+  assert.equal(loaded.gapHits[0].decision, 'pending');
+});
+
 test('a missing problem reads as empty', async () => {
   const sql = scriptedSql([{ rows: [] }]);
   const loaded = await createSqlProblemStore(sql, async () => {}).read('PRB-missing');

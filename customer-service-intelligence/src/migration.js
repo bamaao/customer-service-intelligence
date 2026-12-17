@@ -131,6 +131,34 @@ export const CREATE_GAPS = `CREATE TABLE IF NOT EXISTS investigation_gaps (
   PRIMARY KEY (problem_id, gap_id)
 )`;
 
+export const CREATE_AGENT_RUNS = `CREATE TABLE IF NOT EXISTS agent_runs (
+  problem_id VARCHAR(64) NOT NULL,
+  run_id VARCHAR(64) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  PRIMARY KEY (problem_id, run_id)
+)`;
+
+export const CREATE_AGENT_STEPS = `CREATE TABLE IF NOT EXISTS agent_steps (
+  problem_id VARCHAR(64) NOT NULL,
+  run_id VARCHAR(64) NOT NULL,
+  step_id VARCHAR(64) NOT NULL,
+  gap_id VARCHAR(64) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  hit_ids VARCHAR(2000) NOT NULL,
+  PRIMARY KEY (problem_id, step_id)
+)`;
+
+export const CREATE_GAP_HITS = `CREATE TABLE IF NOT EXISTS gap_hits (
+  problem_id VARCHAR(64) NOT NULL,
+  hit_id VARCHAR(64) NOT NULL,
+  gap_id VARCHAR(64) NOT NULL,
+  evidence_type VARCHAR(64) NOT NULL,
+  source_object_id VARCHAR(200) NOT NULL,
+  summary VARCHAR(2000) NOT NULL,
+  decision VARCHAR(32) NOT NULL,
+  PRIMARY KEY (problem_id, hit_id)
+)`;
+
 export const CREATE_CONFIRMATIONS = `CREATE TABLE IF NOT EXISTS hypothesis_confirmations (
   problem_id VARCHAR(64) NOT NULL,
   hypothesis_id VARCHAR(64) NOT NULL,
@@ -154,7 +182,10 @@ const runner = migrationRunner
   .enqueue('v012_create_evidence_provenance', CREATE_PROVENANCE)
   .enqueue('v013_create_problem_relationships', CREATE_RELATIONSHIPS)
   .enqueue('v014_create_investigation_gaps', CREATE_GAPS)
-  .enqueue('v015_create_hypothesis_confirmations', CREATE_CONFIRMATIONS);
+  .enqueue('v015_create_hypothesis_confirmations', CREATE_CONFIRMATIONS)
+  .enqueue('v016_create_gap_hits', CREATE_GAP_HITS)
+  .enqueue('v017_create_agent_runs', CREATE_AGENT_RUNS)
+  .enqueue('v018_create_agent_steps', CREATE_AGENT_STEPS);
 
 export const applyMigrations = () => runner.run();
 

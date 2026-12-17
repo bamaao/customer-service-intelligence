@@ -188,8 +188,8 @@ export const ServiceWorkspace = () => {
             appearance="warning"
             title={text(insight.title)}
             actions={
-              insight.suggestion ? (
-                <SectionMessageAction onClick={() => navigate('/incident-intelligence')}>
+              insight.ticketKey ? (
+                <SectionMessageAction onClick={() => navigate(`/ticket-intelligence/${insight.ticketKey}`)}>
                   {text('workspace.suggestion', { suggestion: text(insight.suggestion) })}
                 </SectionMessageAction>
               ) : undefined

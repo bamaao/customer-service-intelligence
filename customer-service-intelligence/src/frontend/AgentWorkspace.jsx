@@ -28,6 +28,7 @@ export const AgentWorkspace = () => {
   const [notice, setNotice] = useState('');
   const [wikiHits, setWikiHits] = useState([]);
   const [wikiNote, setWikiNote] = useState('');
+  const [agentRun, setAgentRun] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -54,6 +55,33 @@ export const AgentWorkspace = () => {
       }
       setNotice(result?.reason || 'jsm_not_connected');
     });
+  };
+
+  const applyRun = (result) => {
+    if (result?.source?.kind === 'sql' && result.found) {
+      setAgentRun(result.problem);
+      setNotice('');
+      return;
+    }
+    setAgentRun(null);
+    setNotice(result?.reason || 'jsm_not_connected');
+  };
+
+  const execute = () => {
+    const id = problemId.trim();
+    if (!id) {
+      return;
+    }
+    invoke('runAgent', { problemId: id }).then(applyRun);
+  };
+
+  const decide = (hitId, accept) => {
+    const id = problemId.trim();
+    const run = (agentRun?.agentRuns || []).find((item) => item.status === 'awaiting_approval');
+    if (!id || !run) {
+      return;
+    }
+    invoke('decideAgentHit', { problemId: id, runId: run.id, hitId, accept }).then(applyRun);
   };
 
   const search = () => {
@@ -114,7 +142,34 @@ export const AgentWorkspace = () => {
         <Button appearance="primary" onClick={openInvestigation}>
           {text('workspace.open')}
         </Button>
+        <Button appearance="primary" onClick={execute}>
+          {text('workspace.run')}
+        </Button>
       </Inline>
+      {agentRun ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text(agentRun.agentRuns?.some((item) => item.status === 'awaiting_approval') ? 'workspace.awaiting' : 'workspace.runCompleted')}
+          </Heading>
+          {(agentRun.gapHits || []).filter((hit) => hit.decision === 'pending').length ? (
+            (agentRun.gapHits || [])
+              .filter((hit) => hit.decision === 'pending')
+              .map((hit) => (
+                <Inline key={hit.id} space="space.100" alignBlock="center" shouldWrap>
+                  <Text>{text('problem.pendingHit', { id: hit.sourceObjectId, summary: hit.summary })}</Text>
+                  <Button appearance="primary" onClick={() => decide(hit.id, true)}>
+                    {text('workspace.approve')}
+                  </Button>
+                  <Button appearance="subtle" onClick={() => decide(hit.id, false)}>
+                    {text('workspace.reject')}
+                  </Button>
+                </Inline>
+              ))
+          ) : (
+            <Text>{text('workspace.noPending')}</Text>
+          )}
+        </Stack>
+      ) : null}
       <Inline space="space.100" alignBlock="center" shouldWrap>
         <Textfield value={query} placeholder={text('workspace.query')} onChange={(event) => setQuery(event.target.value)} />
         <Button appearance="default" onClick={search}>

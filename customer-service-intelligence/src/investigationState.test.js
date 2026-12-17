@@ -9,8 +9,12 @@ import {
   openProblem,
   proposeHypothesis,
   proposeSolution,
+  decideGapHit,
   recordDiagnostic,
+  decideAgentHit,
   recordEvidence,
+  stageGapHits,
+  startAgentRun,
   recordValidation,
   stageAction,
   submitKnowledgeReview,
@@ -249,4 +253,69 @@ test('only a person can confirm a hypothesis after validation passes', () => {
   assert.equal(recordDiagnostic(confirmed).hypotheses[0].status, 'Confirmed');
   assert.equal(submitReview(confirmed).hypotheses[0].status, 'Confirmed');
   assert.equal(JSON.stringify(confirmed.relationships).includes('caused_by'), false);
+});
+
+test('gap retrieval stays pending until a person records it and does not confirm a hypothesis', () => {
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'API timeout' });
+  state = recordEvidence(state, { evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Timeout incident' });
+  state = proposeHypothesis(state, { title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] });
+  const staged = stageGapHits(state, {
+    gapId: 'GAP-search-knowledge',
+    hits: [
+      { evidenceType: 'knowledge', sourceObjectId: 'page:99', summary: 'Timeout runbook' },
+      { evidenceType: 'pull_request', sourceObjectId: 'PR-1', summary: 'Pool change' },
+    ],
+  });
+
+  assert.equal(staged.hypotheses[0].status, 'Proposed');
+  assert.equal(staged.evidence.some((item) => item.sourceObjectId === 'page:99'), false);
+  assert.equal(staged.gapHits.length, 1);
+  assert.equal(staged.gapHits[0].decision, 'pending');
+  assert.equal(staged.gapHits[0].evidenceType, 'knowledge');
+
+  const declined = decideGapHit(staged, { hitId: staged.gapHits[0].id, accept: false });
+  assert.equal(declined.evidence.some((item) => item.sourceObjectId === 'page:99'), false);
+  assert.equal(declined.gapHits[0].decision, 'declined');
+  assert.equal(declined.hypotheses[0].status, 'Proposed');
+
+  const accepted = decideGapHit(staged, { hitId: staged.gapHits[0].id, accept: true });
+  assert.equal(accepted.evidence.some((item) => item.sourceObjectId === 'page:99'), true);
+  assert.equal(accepted.gapHits[0].decision, 'accepted');
+  assert.equal(accepted.hypotheses[0].status, 'Proposed');
+  assert.equal(accepted.gaps.find((gap) => gap.id === 'GAP-search-knowledge').status, 'Filled');
+});
+
+test('an agent run resumes the same approval and does not confirm a hypothesis', () => {
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'API timeout' });
+  state = recordEvidence(state, { evidenceType: 'incident', sourceObjectId: 'INC-1', summary: 'Timeout incident' });
+  state = proposeHypothesis(state, { title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] });
+  const hits = [
+    { evidenceType: 'knowledge', sourceObjectId: 'page:99', summary: 'Timeout runbook' },
+    { evidenceType: 'knowledge', sourceObjectId: 'page:100', summary: 'Other runbook' },
+  ];
+  const started = startAgentRun(state, { hitsByGap: { 'GAP-search-knowledge': hits } });
+  const run = started.agentRuns[0];
+  const first = started.gapHits.find((hit) => hit.sourceObjectId === 'page:99');
+  const second = started.gapHits.find((hit) => hit.sourceObjectId === 'page:100');
+
+  assert.equal(run.status, 'awaiting_approval');
+  assert.equal(started.evidence.some((item) => item.sourceObjectId === 'page:99'), false);
+  assert.equal(started.hypotheses[0].status, 'Proposed');
+
+  const resumed = startAgentRun(started, {
+    hitsByGap: { 'GAP-search-knowledge': [{ evidenceType: 'knowledge', sourceObjectId: 'page:101', summary: 'Extra' }] },
+  });
+  assert.equal(resumed.agentRuns.length, 1);
+  assert.equal(resumed.gapHits.some((hit) => hit.sourceObjectId === 'page:101'), false);
+
+  const approved = decideAgentHit(started, { runId: run.id, hitId: first.id, accept: true });
+  assert.equal(approved.agentRuns[0].status, 'awaiting_approval');
+  assert.equal(approved.evidence.some((item) => item.sourceObjectId === 'page:99'), true);
+  assert.equal(approved.evidence.some((item) => item.sourceObjectId === 'page:100'), false);
+  assert.equal(approved.hypotheses[0].status, 'Proposed');
+
+  const finished = decideAgentHit(approved, { runId: run.id, hitId: second.id, accept: false });
+  assert.equal(finished.agentRuns[0].status, 'completed');
+  assert.equal(finished.gapHits.find((hit) => hit.id === second.id).decision, 'declined');
+  assert.equal(finished.hypotheses[0].status, 'Proposed');
 });

@@ -32,11 +32,10 @@
     "incidentIntelligenceDescription": "跨工单的相似症状、受影响组件和关联分析会在这一页进行。",
     "knowledgeIntelligence": "知识智能",
     "knowledgeIntelligenceDescription": "知识检索、证据溯源和审核发布会在这一页进行。",
-    "pageRelationships": "页面关系",
     "analytics": "分析与报告",
     "analyticsDescription": "工单趋势、SLA、重复问题和解决效果会在这一页查看。",
     "agentWorkspace": "坐席工作台",
-    "agentWorkspaceDescription": "从这里开始或继续调查。这一页不保存那份调查的唯一状态。",
+    "agentWorkspaceDescription": "按已保存的证据缺口执行调查。批准状态存在存储里，不只有这一页。",
     "couldNotOpen": "无法打开页面导航",
     "unavailable": "页面导航不可用",
     "opening": "正在打开工作台"
@@ -159,6 +158,10 @@
     "duplicateBug": "已有相似 Bug：{keys}。请关联它，而不是再创建一个。",
     "bugSummaryRequired": "Bug 说明里没有足够的词来查重，因此没有创建。",
     "gaps": "证据缺口",
+    "searchGap": "按这个缺口检索",
+    "recordHit": "记下这条命中",
+    "declineHit": "不记录",
+    "pendingHit": "{id}：{summary}。在你记下之前，这不是证据。",
     "relationships": "关联",
     "relationItem": "{relation}：{to}",
     "relation": {
@@ -221,7 +224,9 @@
     "reviewTitle": "已提交人工审核",
     "reviewMessage": "问题保持调查中。审核完成前，假设不会写成已确认根因。",
     "reviewButton": "提交人工审核",
-    "viewEvidence": "查看完整证据"
+    "viewEvidence": "查看完整证据",
+    "openCustomer": "查看客户影响",
+    "openKnowledge": "沉淀解决经验"
   },
   "customer": {
     "couldNotLoad": "客户视图加载失败",
@@ -245,6 +250,9 @@
     "serviceDesk": "服务台",
     "segmentQueue": "当前可见的服务台队列",
     "segmentReporter": "工单报告人",
+    "segmentOrganization": "客户组织",
+    "noOrganization": "没有客户组织",
+    "noOrganizationBody": "这些工单没有组织字段，这一页不会编造客户公司。",
     "reporters": "报告人",
     "reporterDirectory": "队列工单带有报告人时，按报告人分开。没有报告人的工单不会被编成客户。",
     "planVisible": "当前用户能读取的工单",
@@ -310,6 +318,7 @@
     "stepIndex": "检索索引",
     "stepCount": "{count}",
     "stepIndexLive": "BM25、TF-IDF、链接图",
+    "stepIndexDense": "BM25、稠密向量和链接图",
     "stepNotRun": "没有运行",
     "pageActive": "已编译",
     "searchTitle": "在已编译页面里搜索",
@@ -321,19 +330,14 @@
       "no_corpus": "没有可编译的调查记录。"
     }
   },
-  "relationship": {
-    "title": "页面之间的关系",
-    "intro": "这五个页面不是独立功能的集合，而是围绕一个核心业务流程组织：",
-    "entry": "客服工作入口",
-    "understand": "理解工单、检索证据、识别关联",
-    "impact": "客户影响与服务状态",
-    "capture": "解决经验沉淀与知识更新",
-    "next": "下一环节",
-    "engineTitle": "问题解决引擎",
-    "engine": "问题关联 → 根因分析 → 解决方案 → 验证"
-  },
   "workspace": {
-    "entry": "这是调查入口和检索表单，不是会自行执行任务的 Agent。打开问题后到调查记录里继续。搜索读取该记录里的关键字、词哈希和字符串包含，并检索已编译 Wiki。",
+    "entry": "对已保存问题的未填证据缺口执行检索。命中保持待批准，批准后才记下，而且不会因此确认假设。重新打开后再执行，会从同一份已保存的批准状态继续。",
+    "run": "执行调查",
+    "approve": "批准并记下",
+    "reject": "拒绝",
+    "awaiting": "等待批准",
+    "runCompleted": "这次执行已完成",
+    "noPending": "没有等待批准的命中。",
     "problemId": "问题编号",
     "ticketKey": "工单编号",
     "query": "搜索证据",
@@ -474,7 +478,7 @@
   "In Progress": "进行中",
   "Pending": "待开始",
   "Symptoms, customer, product, and version identified": "已识别问题症状、客户、产品和版本信息",
-  "Past tickets, Jira bugs, pull requests, and Confluence pages retrieved": "已检索历史工单、Jira Bug、PR 和 Confluence 文档",
+  "Past tickets, Jira bugs, and Confluence pages retrieved": "已检索历史工单、Jira Bug 和 Confluence 文档",
   "3 related tickets and 1 possible shared problem found": "发现 3 个关联工单和 1 个潜在共同问题",
   "Evaluating root-cause hypotheses and their evidence": "正在评估根因假设及其证据",
   "Hypothesis A: connection pool exhaustion": "假设 A：连接池资源不足",

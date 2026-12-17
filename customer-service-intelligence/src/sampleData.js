@@ -62,6 +62,7 @@ const ticketAnalyses = {
       status: 'Hypothesis under review',
       text: 'A recent connection pool configuration change may have exhausted connections and caused API timeouts.',
     },
+    problemId: 'PRB-00128',
   },
 };
 
@@ -78,6 +79,7 @@ export const getServiceWorkspace = () => ({
     summary:
       'Eight tickets in the last 24 hours show similar API timeout symptoms and may share one product component.',
     suggestion: 'Start problem correlation',
+    ticketKey: 'JSM-1024',
   },
 });
 
@@ -89,6 +91,7 @@ const problems = {
   'PRB-00128': {
     id: 'PRB-00128',
     status: 'Investigation',
+    customerId: 'acme',
     tickets: ['JSM-1024', 'JSM-1025', 'JSM-1030'],
     steps: [
       {
@@ -99,7 +102,7 @@ const problems = {
       {
         name: 'Evidence Collection',
         status: 'Completed',
-        detail: 'Past tickets, Jira bugs, pull requests, and Confluence pages retrieved',
+        detail: 'Past tickets, Jira bugs, and Confluence pages retrieved',
       },
       {
         name: 'Problem Correlation',

@@ -20,7 +20,6 @@ import { AgentWorkspace } from './AgentWorkspace';
 import { ManagementReport } from './ManagementReport';
 import { IncidentIntelligence } from './IncidentIntelligence';
 import { KnowledgeIntelligence } from './KnowledgeIntelligence';
-import { PageRelationship } from './PageRelationship';
 import { ProblemResolution } from './ProblemResolution';
 import { TicketIntelligence } from './TicketIntelligence';
 
@@ -51,7 +50,6 @@ const NAV_ITEMS = [
     titleKey: 'nav.knowledgeIntelligence',
     descriptionKey: 'nav.knowledgeIntelligenceDescription',
   },
-  { path: '/page-relationship', titleKey: 'nav.pageRelationships' },
   {
     path: '/analytics-reports',
     titleKey: 'nav.analytics',
@@ -180,10 +178,6 @@ const Page = () => {
 
   if (path === '/knowledge-base') {
     return <KnowledgeIntelligence />;
-  }
-
-  if (path === '/page-relationship') {
-    return <PageRelationship />;
   }
 
   const item = NAV_ITEMS.find((entry) => entry.path === path);

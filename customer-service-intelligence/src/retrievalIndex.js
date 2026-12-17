@@ -128,6 +128,7 @@ function graphEdges(documents) {
 
 function vectorPayload(documents) {
   return {
+    vectorKind: 'term-hash',
     entries: documents.map((document) => ({
       id: document.id,
       source: document.source,

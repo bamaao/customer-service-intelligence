@@ -123,6 +123,14 @@ test('document text is flattened and a reporter is kept when present', () => {
   });
   assert.equal(issue.description, 'Plain');
   assert.deepEqual(issue.reporter, { accountId: 'acct-1', name: 'Ada' });
+  assert.equal(issue.organization, undefined);
+  assert.deepEqual(
+    normalizeIssue({
+      key: 'SD-2',
+      fields: { organization: [{ id: 'org-1', name: 'Northwind' }] },
+    }).organization,
+    { id: 'org-1', name: 'Northwind' },
+  );
 });
 
 test('creating a bug posts one issue and returns its key', async () => {

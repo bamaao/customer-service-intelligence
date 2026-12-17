@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { customerFromFacts, managementFromFacts, reportersFromIssues } from './customerReport.js';
+import { customerFromFacts, managementFromFacts, organizationsFromIssues, reportersFromIssues } from './customerReport.js';
 
 const problems = [
   {
@@ -37,6 +37,22 @@ test('a breached SLA is a counted rule, not a probability', () => {
   assert.equal(report.knowledgeStatuses[0].status, 'Pending review');
   assert.equal(report.findings.at(-1).confirmed, 0);
   assert.doesNotMatch(serialized, /probability|%|\b0\.\d+/);
+});
+
+test('a customer company comes only from an organization field', () => {
+  const issues = [
+    {
+      key: 'SD-1',
+      organization: { id: 'org-1', name: 'Northwind' },
+      reporter: { accountId: 'acct-1', name: 'Ada' },
+    },
+    { key: 'SD-2', summary: 'No organization' },
+  ];
+  assert.deepEqual(
+    organizationsFromIssues(issues).map((item) => [item.id, item.name, item.issues.length]),
+    [['org-1', 'Northwind', 1]],
+  );
+  assert.deepEqual(organizationsFromIssues([issues[1]]), []);
 });
 
 test('reporters stay separate from the queue and do not inherit its sla count', () => {

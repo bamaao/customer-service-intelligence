@@ -26,7 +26,7 @@ export function documentsFromProblems(problems = []) {
     }));
 }
 
-export function compileCorpus(documents = []) {
+export function compileCorpus(documents = [], { model, embedder } = {}) {
   const raw = documents.map((document) => ({
     id: document.id,
     source: document.source,
@@ -73,6 +73,7 @@ export function compileCorpus(documents = []) {
     }
     if (document.source === 'problem') {
       const synthesisId = `syntheses/${document.id}`;
+      const distilled = distillSynthesis(model, document);
       pages.set(synthesisId, {
         pageId: synthesisId,
         title: document.title || document.id,
@@ -80,11 +81,23 @@ export function compileCorpus(documents = []) {
         sourceRefs: [document.locator || document.id],
         tags: ['synthesis'],
         links: [sourceId, ...sourceLinks],
-        body: synthesisBody(document, sourceId, sourceLinks),
+        distillation: distilled ? 'model' : 'rules',
+        body: distilled
+          ? `${distilled}\n\n${linkLine([sourceId, ...sourceLinks])}`
+          : synthesisBody(document, sourceId, sourceLinks),
       });
     }
   }
   const pageList = [...pages.values()];
+  if (isDenseEmbedder(embedder)) {
+    for (const page of pageList) {
+      const vector = denseVector(embedder, `${page.title}\n${page.body}`);
+      if (vector) {
+        page.vector = vector;
+        page.vectorKind = 'dense';
+      }
+    }
+  }
   return {
     raw,
     pages: pageList,
@@ -92,20 +105,29 @@ export function compileCorpus(documents = []) {
       bm25: true,
       tfidf: true,
       linkGraph: pageList.some((page) => page.links.length > 0),
-      denseEmbedder: false,
+      denseEmbedder: pageList.some((page) => page.vectorKind === 'dense'),
     },
   };
 }
 
-export function hybridSearch(corpus, query, limit = 5) {
+export function hybridSearch(corpus, query, limitOrOptions = 5) {
+  const options = typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : { limit: 5, ...limitOrOptions };
   const terms = indexTokens(query);
   if (!corpus?.pages?.length || terms.length === 0) {
     return [];
   }
   const bm25 = rankBm25(corpus.pages, terms);
   const tfidf = rankTfidf(corpus.pages, terms);
-  const fused = fuseRanks([bm25, tfidf]);
-  return fused.slice(0, limit).map((item) => toHit(item.page, item.score));
+  const rankings = [bm25, tfidf];
+  if (corpus.indexes?.denseEmbedder && isDenseEmbedder(options.embedder)) {
+    const queryVector = denseVector(options.embedder, query);
+    if (queryVector) {
+      rankings.push(rankDense(corpus.pages, queryVector));
+    }
+    rankings.push(rankLinks(corpus.pages, bm25));
+  }
+  const fused = fuseRanks(rankings);
+  return fused.slice(0, options.limit).map((item) => toHit(item.page, item.score));
 }
 
 export function expandLinks(corpus, pageId, hops = 1) {
@@ -152,7 +174,7 @@ export function emptyKnowledge(reason) {
     ],
     pipeline: pipelineSteps(0, 0, 0, false),
     updates: [],
-    engine: { denseEmbedder: false, indexes: [] },
+    engine: { denseEmbedder: false, synthesis: 'rules', indexes: [] },
   };
 }
 
@@ -167,7 +189,13 @@ export function projectKnowledge(corpus) {
       { key: 'pages', label: 'knowledge.metricPages', value: pages.length },
       { key: 'links', label: 'knowledge.metricLinks', value: linkCount },
     ],
-    pipeline: pipelineSteps(corpus?.raw?.length || 0, pages.length, linkCount, pages.length > 0),
+    pipeline: pipelineSteps(
+      corpus?.raw?.length || 0,
+      pages.length,
+      linkCount,
+      pages.length > 0,
+      Boolean(corpus?.indexes?.denseEmbedder),
+    ),
     updates: pages.map((page) => ({
       title: page.title,
       source: page.sourceRefs[0] || page.pageId,
@@ -177,24 +205,80 @@ export function projectKnowledge(corpus) {
       pageId: page.pageId,
     })),
     engine: {
-      denseEmbedder: false,
-      indexes: ['bm25', 'tfidf', 'link_graph'].filter((name) => name !== 'link_graph' || corpus?.indexes?.linkGraph),
+      denseEmbedder: Boolean(corpus?.indexes?.denseEmbedder),
+      synthesis: synthesisMode(pages),
+      indexes: ['bm25', 'tfidf', 'link_graph', 'dense'].filter(
+        (name) =>
+          (name !== 'link_graph' || corpus?.indexes?.linkGraph) &&
+          (name !== 'dense' || corpus?.indexes?.denseEmbedder),
+      ),
     },
   };
 }
 
-function pipelineSteps(raw, pages, links, indexed) {
+function pipelineSteps(raw, pages, links, indexed, dense = false) {
   return [
     { name: 'knowledge.stepRaw', detail: 'knowledge.stepCount', count: raw, done: raw > 0 },
     { name: 'knowledge.stepCompile', detail: 'knowledge.stepCount', count: pages, done: pages > 0 },
     { name: 'knowledge.stepLinks', detail: 'knowledge.stepCount', count: links, done: links > 0 },
     {
       name: 'knowledge.stepIndex',
-      detail: indexed ? 'knowledge.stepIndexLive' : 'knowledge.stepNotRun',
-      count: indexed ? 3 : 0,
+      detail: indexed ? (dense ? 'knowledge.stepIndexDense' : 'knowledge.stepIndexLive') : 'knowledge.stepNotRun',
+      count: indexed ? (dense ? 4 : 3) : 0,
       done: indexed,
     },
   ];
+}
+
+function isDenseEmbedder(embedder) {
+  return embedder?.kind === 'dense' && typeof embedder.embed === 'function';
+}
+
+function denseVector(embedder, text) {
+  try {
+    const vector = embedder.embed(text);
+    if (!Array.isArray(vector) || vector.length === 0 || vector.some((value) => typeof value !== 'number')) {
+      return null;
+    }
+    return vector;
+  } catch {
+    return null;
+  }
+}
+
+function rankDense(pages, queryVector) {
+  return pages
+    .filter((page) => page.vectorKind === 'dense' && Array.isArray(page.vector))
+    .map((page) => ({ page, score: cosine(queryVector, page.vector) }))
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score);
+}
+
+function rankLinks(pages, lexical) {
+  const byId = new Map(pages.map((page) => [page.pageId, page]));
+  const scores = new Map();
+  lexical.forEach((item, index) => {
+    const weight = 1 / (index + 1);
+    for (const link of item.page.links || []) {
+      const page = byId.get(link);
+      if (!page) {
+        continue;
+      }
+      const current = scores.get(page.pageId) || { page, score: 0 };
+      current.score += weight;
+      scores.set(page.pageId, current);
+    }
+  });
+  return [...scores.values()].sort((left, right) => right.score - left.score);
+}
+
+function cosine(left, right) {
+  const width = Math.min(left.length, right.length);
+  let score = 0;
+  for (let index = 0; index < width; index += 1) {
+    score += left[index] * right[index];
+  }
+  return score;
 }
 
 function extractRefs(text, documentId) {
@@ -219,6 +303,47 @@ function extractRefs(text, documentId) {
     add(`entities/http-${code}`, `HTTP ${code}`);
   }
   return refs;
+}
+
+function synthesisMode(pages) {
+  const syntheses = pages.filter((page) => page.distillation);
+  if (syntheses.length > 0 && syntheses.every((page) => page.distillation === 'model')) {
+    return 'model';
+  }
+  return 'rules';
+}
+
+function distillSynthesis(model, document) {
+  if (typeof model?.complete !== 'function') {
+    return null;
+  }
+  const evidence = (document.evidence || []).map((item) => ({
+    id: item.sourceObjectId || item.id || '',
+    summary: item.summary || '',
+  }));
+  const required = [...new Set([document.locator || document.id, ...evidence.map((item) => item.id)].filter(Boolean))];
+  let text;
+  try {
+    text = model.complete({
+      title: document.title || document.id,
+      locator: document.locator || document.id,
+      text: document.text || '',
+      evidence,
+      hypotheses: (document.hypotheses || []).map((item) => ({
+        title: item.title || '',
+        status: item.status || 'unconfirmed',
+      })),
+    });
+  } catch {
+    return null;
+  }
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
+  if (!required.every((citation) => text.includes(citation))) {
+    return null;
+  }
+  return text.trim();
 }
 
 function synthesisBody(document, sourceId, sourceLinks) {
