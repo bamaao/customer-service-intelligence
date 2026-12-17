@@ -148,19 +148,19 @@ const Page = () => {
 
   const ticketMatch = path.match(/^\/ticket-intelligence(?:\/([^/]+))?$/);
   if (ticketMatch) {
-    const ticketKey = ticketMatch[1] ? decodeURIComponent(ticketMatch[1]) : 'JSM-1024';
+    const ticketKey = ticketMatch[1] ? decodeURIComponent(ticketMatch[1]) : '';
     return <TicketIntelligence ticketKey={ticketKey} />;
   }
 
   const problemMatch = path.match(/^\/problem-resolution(?:\/([^/]+))?$/);
   if (problemMatch) {
-    const problemId = problemMatch[1] ? decodeURIComponent(problemMatch[1]) : 'PRB-00128';
+    const problemId = problemMatch[1] ? decodeURIComponent(problemMatch[1]) : '';
     return <ProblemResolution problemId={problemId} />;
   }
 
   const customerMatch = path.match(/^\/customer-360(?:\/([^/]+))?$/);
   if (customerMatch) {
-    const customerId = customerMatch[1] ? decodeURIComponent(customerMatch[1]) : 'acme';
+    const customerId = customerMatch[1] ? decodeURIComponent(customerMatch[1]) : '';
     return <Customer360 customerId={customerId} />;
   }
 

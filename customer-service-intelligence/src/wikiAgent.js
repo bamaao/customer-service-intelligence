@@ -127,8 +127,8 @@ export function acceptFindings(pages, proposal) {
   return findings;
 }
 
-export async function runQuery({ corpus, query, embedder, model, search, readPage, expand, inspect }) {
-  const hits = await search(corpus, query, { embedder, limit: 5 });
+export async function runQuery({ corpus, query, embedder, vectorIndex, wikiIndex, model, search, readPage, expand, inspect }) {
+  const hits = await search(corpus, query, { embedder, vectorIndex, wikiIndex, limit: 5 });
   if (typeof model?.route !== 'function' || hits.length === 0) {
     return { hits, answer: null, trace: [] };
   }
@@ -157,7 +157,7 @@ export async function runQuery({ corpus, query, embedder, model, search, readPag
     trace.push({ step, action: action || 'invalid' });
     if (action === 'expand' && !expandedOnce) {
       expandedOnce = true;
-      expanded = (expand(corpus, hits[0].pageId, 2) || []).slice(0, 6);
+      expanded = (await expand(corpus, hits[0].pageId, 2) || []).slice(0, 6);
       continue;
     }
     if (action === 'raw' && !rawChecked) {

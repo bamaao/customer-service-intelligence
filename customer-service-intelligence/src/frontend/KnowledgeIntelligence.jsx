@@ -84,7 +84,7 @@ const SourceCell = ({ update, navigate }) => {
 
 const buildRows = (updates, navigate, text) =>
   updates.map((update) => ({
-    key: update.title,
+    key: update.pageId || update.title,
     cells: [
       { key: update.title, content: text(update.title) },
       {
@@ -116,6 +116,7 @@ export const KnowledgeIntelligence = () => {
   const [actionError, setActionError] = useState('');
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadBody, setUploadBody] = useState('');
+  const [uploadKind, setUploadKind] = useState('upload');
 
   useEffect(() => {
     let active = true;
@@ -212,6 +213,7 @@ export const KnowledgeIntelligence = () => {
       ) : null}
       {data.engine?.bitbucket ? <Text>{text(`knowledge.bitbucket.${data.engine.bitbucket}`)}</Text> : null}
       {data.engine?.vector ? <Text>{text(`knowledge.vector.${data.engine.vector}`)}</Text> : null}
+      {data.engine?.lexical ? <Text>{text(`knowledge.lexical.${data.engine.lexical}`)}</Text> : null}
       {data.engine?.compiler ? <Text>{text(COMPILER_TEXT[data.engine.compiler] || 'knowledge.compiler.model')}</Text> : null}
       {data.compiled && data.engine?.lint ? (
         <Text>
@@ -250,9 +252,16 @@ export const KnowledgeIntelligence = () => {
             if (!file) {
               return undefined;
             }
-            return run(() => invoke('submitKnowledgeSource', { file }));
+            return run(() => invoke('submitKnowledgeSource', { file, kind: uploadKind }));
           }}
         />
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          {['upload', 'monitor', 'log', 'external'].map((kind) => (
+            <Button key={kind} appearance={uploadKind === kind ? 'primary' : 'subtle'} onClick={() => setUploadKind(kind)}>
+              {text(`knowledge.kind.${kind}`)}
+            </Button>
+          ))}
+        </Inline>
         <Textfield
           value={uploadTitle}
           placeholder={text('knowledge.uploadName')}
@@ -268,7 +277,7 @@ export const KnowledgeIntelligence = () => {
           disabled={busy}
           onClick={() =>
             run(() =>
-              invoke('submitKnowledgeSource', { title: uploadTitle, text: uploadBody }).then((result) => {
+              invoke('submitKnowledgeSource', { title: uploadTitle, text: uploadBody, kind: uploadKind }).then((result) => {
                 setUploadTitle('');
                 setUploadBody('');
                 return result;

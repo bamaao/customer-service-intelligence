@@ -155,32 +155,37 @@ export const TicketIntelligence = ({ ticketKey }) => {
     return <Spinner size="large" label={text('ticket.loading')} />;
   }
 
-  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
-  const sampleBanner = sampleNotice ? (
-    <SectionMessage appearance="information" title={text('ticket.sampleTitle')}>
-      <Text>{text(`ticket.sample.${sampleNotice}`)}</Text>
-    </SectionMessage>
-  ) : null;
-
   if (!data.found) {
-    const denied = data.reason === 'permission_denied';
+    const siteBlocked = data.source?.kind === 'unavailable'
+      && (data.reason === 'permission_denied' || data.reason === 'jsm_not_connected');
+    const choose = data.reason === 'ticket_key_required';
+    const deniedTicket = data.reason === 'permission_denied' && !siteBlocked;
+    const title = siteBlocked
+      ? 'workspace.blockedTitle'
+      : choose
+        ? 'ticket.chooseTitle'
+        : deniedTicket
+          ? 'ticket.permissionDenied'
+          : 'ticket.notFound';
+    const body = siteBlocked
+      ? text(`workspace.blocked.${data.reason}`)
+      : choose
+        ? text('ticket.chooseBody')
+        : deniedTicket
+          ? text('ticket.permissionDeniedBody')
+          : text('common.notFound', { id: data.ticketKey || ticketKey });
     return (
       <Stack space="space.200">
-        {sampleBanner}
         <SectionMessage
-          appearance={denied ? 'error' : 'warning'}
-          title={text(denied ? 'ticket.permissionDenied' : 'ticket.notFound')}
+          appearance={siteBlocked || deniedTicket ? 'warning' : 'information'}
+          title={text(title)}
           actions={
             <SectionMessageAction onClick={() => navigate('/service-workspace')}>
               {text('common.backToWorkspace')}
             </SectionMessageAction>
           }
         >
-          <Text>
-            {denied
-              ? text('ticket.permissionDeniedBody')
-              : text('common.notFound', { id: data.ticketKey || ticketKey })}
-          </Text>
+          <Text>{body}</Text>
         </SectionMessage>
       </Stack>
     );
@@ -214,7 +219,6 @@ export const TicketIntelligence = ({ ticketKey }) => {
   if (!hasBody) {
     return (
       <Stack space="space.300">
-        {sampleBanner}
         <TicketHeader ticket={ticket} />
         <SectionMessage appearance="information" title={text('ticket.noUnderstanding')}>
           <Text>{text('ticket.noUnderstandingBody')}</Text>
@@ -225,7 +229,6 @@ export const TicketIntelligence = ({ ticketKey }) => {
 
   return (
     <Stack space="space.300">
-      {sampleBanner}
       <TicketHeader ticket={ticket} />
       {canContinue && !sections.conclusion ? (
         <Button appearance="primary" onClick={openInvestigation}>

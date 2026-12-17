@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { acceptFindings, applyIngest, clipDocuments, structuralLint } from './wikiAgent.js';
+import { vectorPointId } from './vectorize.js';
+import { indexedText, indexTokens } from './wikiIndex.js';
 
 const K1 = 1.2;
 const B = 0.75;
@@ -12,7 +14,40 @@ const EVIDENCE_ENTITY = {
   pull_request: 'pull_request',
   knowledge: 'knowledge',
 };
-const ONTOLOGY_TYPES = ['customer', 'project', 'version', 'ticket', 'incident', 'bug', 'pull_request', 'error_code', 'problem', 'knowledge'];
+const ONTOLOGY_TYPES = [
+  'customer',
+  'product',
+  'version',
+  'service',
+  'component',
+  'problem',
+  'symptom',
+  'ticket',
+  'incident',
+  'bug',
+  'change',
+  'pull_request',
+  'commit',
+  'runbook',
+  'resolution',
+  'evidence',
+  'error_code',
+  'project',
+  'knowledge',
+];
+const RETIRED = new Set(['knowledge.pageStale', 'knowledge.pageSuperseded', 'knowledge.pageArchived']);
+const EXTERNAL_KINDS = new Set(['monitor', 'log', 'external']);
+const LIVE_SOURCES = new Set(['jira', 'confluence', 'bitbucket']);
+const CONCEPT_PATTERNS = [
+  ['product', /(?:产品|Product)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['service', /(?:服务|Service)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['component', /(?:组件|Component)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['symptom', /(?:症状|Symptom)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['runbook', /(?:手册|Runbook)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['resolution', /(?:解决方案|Resolution)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['change', /(?:变更|Change)\s*[:：]\s*([^\s，。,;；]+)/giu],
+  ['commit', /(?:提交|Commit)\s*[:：]\s*([0-9a-f]{7,40})/giu],
+];
 
 export function documentsFromProblems(problems = []) {
   return problems
@@ -70,32 +105,58 @@ export function documentsFromRecordedChanges(problems = []) {
 export function withStaleLiveDocuments(previousRaw = [], fresh = []) {
   const ids = new Set(fresh.map((document) => document.id));
   const stale = previousRaw
-    .filter((document) => (document.source === 'jira' || document.source === 'confluence') && !ids.has(document.id))
+    .filter((document) => LIVE_SOURCES.has(document.source) && !ids.has(document.id))
     .map((document) => ({ ...document, stale: true }));
   return [...fresh, ...stale];
 }
 
 export function mergeScheduledSources(previousRaw = [], fresh = []) {
   const ids = new Set(fresh.map((document) => document.id));
-  const kept = previousRaw.filter(
-    (document) => (document.source === 'jira' || document.source === 'confluence') && !ids.has(document.id),
-  );
+  const kept = previousRaw.filter((document) => LIVE_SOURCES.has(document.source) && !ids.has(document.id));
   return [...fresh, ...kept];
 }
 
 export function normalizeUpload({ title, text, at }) {
-  const titleText = String(title ?? '').trim();
-  const body = String(text ?? '').trim();
-  if (!titleText || !body) {
-    throw uploadError('upload requires a title and text', 'upload_required');
-  }
-  if (body.length > UPLOAD_LIMIT) {
-    throw uploadError('upload text is too long', 'upload_too_long');
-  }
-  return uploadDocument(titleText, body, at);
+  return normalizeSourceDocument({ kind: 'upload', title, text, at });
 }
 
-export function uploadFromFile(file, at) {
+export function normalizeExternalDocument({ kind, title, text, at }) {
+  if (!EXTERNAL_KINDS.has(kind)) {
+    throw uploadError('external source kind is not supported', 'upload_kind');
+  }
+  return normalizeSourceDocument({ kind, title, text, at });
+}
+
+export function documentsFromRepositoryChanges(issueKey, changes = {}) {
+  const documents = [];
+  const add = (kind, item) => {
+    if (!item?.sourceObjectId) {
+      return;
+    }
+    documents.push({
+      id: `bb-${kind}-${slug(item.sourceObjectId)}`,
+      source: 'bitbucket',
+      changeKind: kind,
+      origin: 'repository',
+      repositoryId: item.sourceObjectId,
+      title: item.summary || item.sourceObjectId,
+      text: [issueKey, item.sourceObjectId, item.summary || ''].filter(Boolean).join('\n'),
+      locator: `bitbucket:${item.sourceObjectId}`,
+    });
+  };
+  for (const item of changes.pullRequests || []) {
+    add('pull_request', item);
+  }
+  for (const item of changes.commits || []) {
+    add('commit', item);
+  }
+  for (const item of changes.deployments || []) {
+    add('deployment', item);
+  }
+  return documents;
+}
+
+export function uploadFromFile(file, at, kind = 'upload') {
   const name = String(file?.name ?? '');
   const type = String(file?.type ?? '');
   const textual = type.startsWith('text/') || /\.(txt|md|csv|log)$/i.test(name);
@@ -110,7 +171,7 @@ export function uploadFromFile(file, at) {
     throw uploadError('upload text is too long', 'upload_too_long');
   }
   const title = name.replace(/\.[^.]+$/, '') || name;
-  return uploadDocument(title, body, at);
+  return uploadDocument(title, body, at, kind);
 }
 
 export function appendUpload(existing, upload) {
@@ -121,16 +182,22 @@ export function appendUpload(existing, upload) {
   return [...list, upload];
 }
 
-export async function compileCorpus(documents = [], { model, embedder } = {}) {
+export async function compileCorpus(documents = [], { model, embedder, vectorIndex, previous, at = '' } = {}) {
   const useIngest = typeof model?.ingest === 'function';
+  const hashes = Object.fromEntries(documents.map((document) => [document.id, documentHash(document)]));
+  const changedIds = new Set(
+    documents.filter((document) => previous?.hashes?.[document.id] !== hashes[document.id]).map((document) => document.id),
+  );
   const raw = documents.map((document) => ({
     id: document.id,
     source: document.source,
     title: document.title,
     text: document.text || '',
     locator: document.locator || document.id,
+    access: documentAccess(document),
     ...(document.confluenceId ? { confluenceId: String(document.confluenceId) } : {}),
     ...(document.origin ? { origin: document.origin } : {}),
+    ...(document.repositoryId ? { repositoryId: document.repositoryId } : {}),
     ...(document.uploadedAt ? { uploadedAt: document.uploadedAt } : {}),
     ...(document.stale ? { stale: true } : {}),
   }));
@@ -138,6 +205,7 @@ export async function compileCorpus(documents = [], { model, embedder } = {}) {
   for (const document of documents) {
     const sourceId = `sources/${document.id}`;
     const locator = document.locator || document.id;
+    const access = documentAccess(document);
     const tags = sourceTags(document);
     if (document.stale) {
       pages.set(sourceId, {
@@ -145,6 +213,8 @@ export async function compileCorpus(documents = [], { model, embedder } = {}) {
         title: document.title || document.id,
         status: 'knowledge.pageStale',
         sourceRefs: [locator],
+        sourceDocumentId: document.id,
+        access,
         tags,
         links: [],
         relations: [],
@@ -159,37 +229,41 @@ export async function compileCorpus(documents = [], { model, embedder } = {}) {
     );
     const refs = dedupeRefs([
       ...extractRefs(`${document.title || ''}\n${document.text || ''}`, document.id, evidenceTypes),
+      ...conceptRefs(`${document.title || ''}\n${document.text || ''}`),
       ...typedRefs(document.typedEntities || []),
       ...relationshipRefs(document.relationships || []),
     ]);
     const links = refs.map((ref) => ref.pageId);
-    const relations = [
-      ...refs.map((ref) => ({ type: ref.relation || 'mentions', target: ref.pageId })),
-    ];
+    const relations = [...refs.map((ref) => ({ type: ref.relation || 'mentions', target: ref.pageId }))];
     pages.set(sourceId, {
       pageId: sourceId,
       title: document.title || document.id,
       status: 'knowledge.pageActive',
       sourceRefs: [locator],
+      sourceDocumentId: document.id,
+      access,
       tags,
       links,
       relations,
       body: [`${document.text || document.title || ''}`, '', linkLine(links)].filter(Boolean).join('\n'),
     });
     for (const ref of refs) {
-      rememberEntity(pages, ref, sourceId, locator);
+      rememberEntity(pages, ref, sourceId, locator, access);
     }
-    for (const claim of claimPages(document, sourceId, links, locator)) {
+    for (const claim of claimPages(document, sourceId, links, locator, access)) {
       pages.set(claim.pageId, claim);
     }
     if (document.source === 'problem') {
       const synthesisId = `syntheses/${document.id}`;
-      const distilled = useIngest ? null : await distillSynthesis(model, document);
+      const distilled =
+        useIngest || !changedIds.has(document.id) ? null : await distillSynthesis(model, document);
       pages.set(synthesisId, {
         pageId: synthesisId,
         title: document.title || document.id,
         status: 'knowledge.pageActive',
         sourceRefs: [locator],
+        sourceDocumentId: document.id,
+        access,
         tags: ['synthesis', 'problem'],
         links: [sourceId, ...links],
         relations: [{ type: 'evidenced_by', target: sourceId }],
@@ -200,36 +274,40 @@ export async function compileCorpus(documents = [], { model, embedder } = {}) {
       });
     }
   }
-  let log = [];
+  let ingestLog = [];
   if (useIngest) {
-    try {
-      log = applyIngest(pages, documents, await model.ingest({ documents: clipDocuments(documents) }));
-    } catch {
-      log = [];
+    const clipped = clipDocuments(documents.filter((document) => changedIds.has(document.id)));
+    if (clipped.length > 0) {
+      try {
+        ingestLog = applyIngest(pages, documents, await model.ingest({ documents: clipped }));
+      } catch {
+        ingestLog = [];
+      }
     }
   }
+  restoreUnchangedModelPages(pages, documents, previous, hashes);
+  const lifecycleLog = applyLifecycle(pages, previous?.pages, at);
   const pageList = [...pages.values()];
-  if (isDenseEmbedder(embedder)) {
-    const vectors = await denseVectors(
-      embedder,
-      pageList.map((page) => ({ role: 'document', title: page.title, text: page.body })),
-    );
-    pageList.forEach((page, index) => {
-      const vector = asVector(vectors[index]);
-      if (vector) {
-        page.vector = vector;
-        page.vectorKind = 'dense';
-      }
-    });
+  await embedPages(pageList, embedder, previous?.pages);
+  const useVectorStore = Boolean(vectorIndex && embedder?.model && vectorIndex.model === embedder.model);
+  if (useVectorStore) {
+    await syncVectorIndex(pageList, previous?.pages, vectorIndex);
   }
-  const dense = pageList.some((page) => page.vectorKind === 'dense');
-  const structural = structuralLint({ raw, pages: pageList });
+  const contentPages = pageList.filter((page) => !isCatalog(page.pageId));
+  const compileLog = documents
+    .filter((document) => changedIds.has(document.id) && !document.stale)
+    .map((document) => ({ at, action: 'compile', documentId: document.id, pageId: `sources/${document.id}` }));
+  const log = [...(previous?.log || []), ...compileLog, ...ingestLog, ...lifecycleLog];
+  const listed = catalogPages(contentPages);
+  const compiledPages = [...contentPages, indexPage(listed), logPage(log)];
+  const dense = compiledPages.some((page) => page.vectorKind === 'dense');
+  const structural = structuralLint({ raw, pages: compiledPages });
   let findings = [];
   if (typeof model?.audit === 'function') {
     try {
       const proposal = await model.audit({
-        pages: pageList
-          .filter((page) => page.status !== 'knowledge.pageStale')
+        pages: compiledPages
+          .filter((page) => page.status !== 'knowledge.pageStale' && !isCatalog(page.pageId))
           .slice(0, 6)
           .map((page) => ({
             pageId: page.pageId,
@@ -238,51 +316,142 @@ export async function compileCorpus(documents = [], { model, embedder } = {}) {
             body: String(page.body || '').slice(0, 800),
           })),
       });
-      findings = acceptFindings(pageList, proposal);
+      findings = acceptFindings(compiledPages, proposal);
     } catch {
       findings = [];
     }
   }
   return {
     raw,
-    pages: pageList,
+    pages: compiledPages,
+    hashes,
     log,
     compiler: {
       model: model?.id || null,
-      ingest: pageList.some((page) => page.distillation === 'model') ? 'model' : 'rules',
+      ingest: compiledPages.some((page) => page.distillation === 'model') ? 'model' : 'rules',
     },
     lint: { structural, findings },
     indexes: {
       bm25: true,
       tfidf: true,
-      linkGraph: pageList.some((page) => page.links.length > 0),
+      rerank: listed.length > 0,
+      linkGraph: compiledPages.some((page) => page.links.length > 0),
       denseEmbedder: dense,
       ...(dense && embedder.model ? { denseModel: embedder.model } : {}),
+      ...(useVectorStore && compiledPages.some((page) => page.vectorId) ? { vectorStore: 'vectorize' } : {}),
     },
   };
+}
+
+export function restrictCorpus(corpus, hiddenAccess = new Set()) {
+  const accessHidden = (access = []) =>
+    access.some((entry) => entry.scope !== 'installation' && hiddenAccess.has(`${entry.system}:${entry.id}`));
+  const hiddenRaw = (corpus?.raw || []).filter((document) => accessHidden(document.access));
+  const hiddenLocators = new Set(hiddenRaw.flatMap((document) => [document.locator, document.id].filter(Boolean)));
+  const raw = (corpus?.raw || []).filter((document) => !accessHidden(document.access));
+  const pages = (corpus?.pages || []).filter((page) => {
+    if (isCatalog(page.pageId)) {
+      return false;
+    }
+    if (accessHidden(page.access)) {
+      return false;
+    }
+    if (!page.access?.length) {
+      const refs = page.sourceRefs || [];
+      if (refs.length > 0 && refs.every((ref) => hiddenLocators.has(ref))) {
+        return false;
+      }
+    }
+    return true;
+  });
+  const hiddenPageIds = new Set(
+    (corpus?.pages || []).filter((page) => !isCatalog(page.pageId) && !pages.some((item) => item.pageId === page.pageId)).map((page) => page.pageId),
+  );
+  const hiddenRawIds = new Set(hiddenRaw.map((document) => document.id));
+  const log = (corpus?.log || []).filter((entry) => !hiddenPageIds.has(entry.pageId) && !hiddenRawIds.has(entry.documentId));
+  return {
+    ...corpus,
+    raw,
+    log,
+    pages: [...pages, indexPage(catalogPages(pages)), logPage(log)],
+  };
+}
+
+export function accessForLocators(corpus, locators = []) {
+  const byLocator = new Map();
+  for (const document of corpus?.raw || []) {
+    if (document?.locator) {
+      byLocator.set(document.locator, document.access || []);
+    }
+    if (document?.id) {
+      byLocator.set(document.id, document.access || []);
+    }
+  }
+  return mergeAccess(locators.flatMap((locator) => byLocator.get(locator) || []));
+}
+
+export function rerankHits(query, hits = []) {
+  const terms = indexTokens(query);
+  return hits
+    .map((hit, index) => ({ hit, index, bonus: rerankBonus(hit, terms) }))
+    .sort(
+      (left, right) =>
+        right.bonus - left.bonus || (Number(right.hit.score) || 0) - (Number(left.hit.score) || 0) || left.index - right.index,
+    )
+    .map((item) => item.hit);
 }
 
 export async function hybridSearch(corpus, query, limitOrOptions = 5) {
   const options = typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : { limit: 5, ...limitOrOptions };
   const terms = indexTokens(query);
-  const pages = (corpus?.pages || []).filter((page) => page.status !== 'knowledge.pageStale');
+  const pages = (corpus?.pages || []).filter((page) => !RETIRED.has(page.status) && !isCatalog(page.pageId));
   if (!pages.length || terms.length === 0) {
     return [];
   }
-  const bm25 = rankBm25(pages, terms);
-  const tfidf = rankTfidf(pages, terms);
-  const rankings = [bm25, tfidf];
-  if (pages.some((page) => (page.links || []).length > 0)) {
-    rankings.push(rankLinks(pages, bm25));
+  let bm25;
+  let linkRanking = null;
+  if (options.wikiIndex) {
+    const byId = new Map(pages.map((page) => [page.pageId, page]));
+    const ranked = await options.wikiIndex.bm25(terms);
+    bm25 = ranked
+      .filter((item) => byId.has(item.pageId) && item.score > 0)
+      .map((item) => ({ page: byId.get(item.pageId), score: item.score }));
+    const edges = await options.wikiIndex.outgoing(bm25.map((item) => item.page.pageId));
+    linkRanking = rankEdges(byId, bm25, edges);
+  } else {
+    bm25 = rankBm25(pages, terms);
+    if (pages.some((page) => (page.links || []).length > 0)) {
+      linkRanking = rankLinks(pages, bm25);
+    }
   }
-  if (denseCompatible(corpus, options.embedder)) {
+  const rankings = options.wikiIndex ? [bm25] : [bm25, rankTfidf(pages, terms)];
+  if (linkRanking?.length) {
+    rankings.push(linkRanking);
+  }
+  if (corpus?.indexes?.vectorStore === 'vectorize' && options.vectorIndex && denseCompatible(corpus, options.embedder)) {
+    const queryVector = asVector((await denseVectors(options.embedder, [{ role: 'query', text: query }]))[0]);
+    if (queryVector) {
+      const matches = await options.vectorIndex.query(queryVector, {
+        topK: Math.min(50, Math.max(options.limit || 5, 20)),
+      });
+      rankings.push(rankVectorMatches(pages, matches));
+    }
+  } else if (denseCompatible(corpus, options.embedder)) {
     const queryVector = asVector((await denseVectors(options.embedder, [{ role: 'query', text: query }]))[0]);
     if (queryVector) {
       rankings.push(rankDense(pages, queryVector));
     }
   }
   const fused = fuseRanks(rankings);
-  return fused.slice(0, options.limit).map((item) => toHit(item.page, item.score));
+  return rerankHits(
+    query,
+    fused.slice(0, options.limit).map((item) => toHit(item.page, item.score, item.section)),
+  );
+}
+
+export function graphHits(corpus, pageIds = []) {
+  const byId = new Map((corpus?.pages || []).map((page) => [page.pageId, page]));
+  return pageIds.map((pageId) => byId.get(pageId)).filter(Boolean).map((page) => toHit(page, null));
 }
 
 export function expandLinks(corpus, pageId, hops = 1) {
@@ -341,7 +510,7 @@ export function emptyKnowledge(reason) {
 }
 
 export function projectKnowledge(corpus) {
-  const pages = corpus?.pages || [];
+  const pages = (corpus?.pages || []).filter((page) => !isCatalog(page.pageId));
   const linkCount = pages.reduce((sum, page) => sum + page.links.length, 0);
   const claimCount = pages.filter((page) => (page.tags || []).includes('claim')).length;
   const dense = Boolean(corpus?.indexes?.denseEmbedder);
@@ -368,14 +537,16 @@ export function projectKnowledge(corpus) {
     engine: {
       denseEmbedder: dense,
       synthesis: synthesisMode(pages),
-      indexes: ['bm25', 'tfidf', 'link_graph', 'dense'].filter(
+      indexes: ['bm25', 'tfidf', 'link_graph', 'dense', 'rerank'].filter(
         (name) =>
           (name !== 'link_graph' || corpus?.indexes?.linkGraph) &&
-          (name !== 'dense' || corpus?.indexes?.denseEmbedder),
+          (name !== 'dense' || corpus?.indexes?.denseEmbedder) &&
+          (name !== 'rerank' || corpus?.indexes?.rerank),
       ),
       ontology: observedOntology(pages),
-      bitbucket: (corpus?.raw || []).some((item) => item.source === 'bitbucket') ? 'recorded_evidence' : 'not_connected',
-      vector: dense ? vectorName(corpus?.indexes?.denseModel) : 'not_configured',
+      bitbucket: bitbucketMode(corpus?.raw),
+      vector: dense ? vectorName(corpus?.indexes?.denseModel, corpus?.indexes?.vectorStore) : 'not_configured',
+      lexical: corpus?.indexes?.lexical === 'postings' ? 'postings' : 'memory',
       compiler: compilerName(corpus?.compiler?.model),
       lint: {
         broken: corpus?.lint?.structural?.brokenLinks?.length || 0,
@@ -445,7 +616,10 @@ function compilerName(model) {
   return 'model';
 }
 
-function vectorName(model) {
+function vectorName(model, store) {
+  if (model === 'cloudflare:@cf/baai/bge-m3' && store === 'vectorize') {
+    return 'bge-m3-vectorize';
+  }
   if (model === 'cloudflare:@cf/baai/bge-m3') {
     return 'bge-m3';
   }
@@ -455,12 +629,63 @@ function vectorName(model) {
   return 'dense';
 }
 
+function rankVectorMatches(pages, matches) {
+  const byId = new Map(pages.map((page) => [page.pageId, page]));
+  const best = new Map();
+  for (const match of matches || []) {
+    const page = byId.get(match?.metadata?.pageId);
+    const score = Number(match?.score);
+    if (!page || !(score > 0)) {
+      continue;
+    }
+    const heading = String(match?.metadata?.heading || '').trim();
+    const current = best.get(page.pageId);
+    if (!current || score > current.score) {
+      best.set(page.pageId, { page, score, section: heading || null });
+    }
+  }
+  return [...best.values()].sort((left, right) => right.score - left.score);
+}
+
 function rankDense(pages, queryVector) {
   return pages
-    .filter((page) => page.vectorKind === 'dense' && Array.isArray(page.vector))
-    .map((page) => ({ page, score: cosine(queryVector, page.vector) }))
+    .map((page) => {
+      let score = page.vectorKind === 'dense' && Array.isArray(page.vector) ? cosine(queryVector, page.vector) : 0;
+      let section = null;
+      for (const part of page.sections || []) {
+        if (!Array.isArray(part.vector) || !part.heading) {
+          continue;
+        }
+        const partScore = cosine(queryVector, part.vector);
+        if (partScore >= score && partScore > 0) {
+          score = partScore;
+          section = part.heading;
+        }
+      }
+      return { page, score, section };
+    })
     .filter((item) => item.score > 0)
     .sort((left, right) => right.score - left.score);
+}
+
+function rankEdges(byId, lexical, edges) {
+  const scores = new Map();
+  lexical.forEach((item, index) => {
+    const weight = 1 / (index + 1);
+    for (const edge of edges || []) {
+      if (edge.sourceId !== item.page.pageId) {
+        continue;
+      }
+      const page = byId.get(edge.targetId);
+      if (!page) {
+        continue;
+      }
+      const current = scores.get(page.pageId) || { page, score: 0 };
+      current.score += weight;
+      scores.set(page.pageId, current);
+    }
+  });
+  return [...scores.values()].sort((left, right) => right.score - left.score);
 }
 
 function rankLinks(pages, lexical) {
@@ -495,6 +720,390 @@ function cosine(left, right) {
   }
   const norm = Math.sqrt(leftNorm) * Math.sqrt(rightNorm);
   return norm === 0 ? 0 : dot / norm;
+}
+
+function isCatalog(pageId) {
+  return pageId === 'wiki/index' || pageId === 'wiki/log';
+}
+
+function catalogPages(pages) {
+  return pages.filter((page) => !isCatalog(page.pageId) && !String(page.pageId).startsWith('archive/'));
+}
+
+function indexPage(pages) {
+  const lines = pages.map((page) => `- [[${page.pageId}]] ${page.title}`);
+  return {
+    pageId: 'wiki/index',
+    title: 'index.md',
+    status: 'knowledge.pageActive',
+    sourceRefs: [],
+    access: [{ system: 'wiki', id: 'index', scope: 'installation' }],
+    tags: ['index'],
+    links: pages.map((page) => page.pageId),
+    relations: [],
+    body: ['# index.md', '', ...lines].join('\n'),
+  };
+}
+
+function logPage(entries) {
+  const lines = entries.map((entry) => `- ${[entry.at, entry.action, entry.pageId || entry.documentId].filter(Boolean).join(' ')}`);
+  return {
+    pageId: 'wiki/log',
+    title: 'log.md',
+    status: 'knowledge.pageActive',
+    sourceRefs: [],
+    access: [{ system: 'wiki', id: 'log', scope: 'installation' }],
+    tags: ['log'],
+    links: ['wiki/index'],
+    relations: [],
+    body: ['# log.md', '', ...lines].join('\n'),
+  };
+}
+
+function documentAccess(document) {
+  if (document.source === 'jira') {
+    return [{ system: 'jira', id: document.id }];
+  }
+  if (document.source === 'confluence') {
+    return [{ system: 'confluence', id: String(document.confluenceId || document.id) }];
+  }
+  if (document.source === 'bitbucket' && document.origin === 'repository') {
+    return [{ system: 'bitbucket', id: document.repositoryId || document.locator || document.id, scope: 'repository' }];
+  }
+  if (document.source === 'bitbucket') {
+    return [{ system: 'bitbucket', id: document.locator || document.id, scope: 'installation' }];
+  }
+  return [{ system: document.source || 'upload', id: document.id, scope: 'installation' }];
+}
+
+function mergeAccess(entries = []) {
+  const seen = new Set();
+  const merged = [];
+  for (const entry of entries) {
+    if (!entry?.system || !entry?.id) {
+      continue;
+    }
+    const key = `${entry.system}:${entry.id}:${entry.scope || ''}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    merged.push({ system: entry.system, id: String(entry.id), ...(entry.scope ? { scope: entry.scope } : {}) });
+  }
+  return merged;
+}
+
+function documentHash(document) {
+  return shortHash(
+    JSON.stringify({
+      id: document.id,
+      source: document.source,
+      title: document.title || '',
+      text: document.text || '',
+      locator: document.locator || document.id,
+      stale: Boolean(document.stale),
+      confluenceId: document.confluenceId || '',
+      origin: document.origin || '',
+      evidence: (document.evidence || []).map((item) => [
+        item.id || '',
+        item.sourceObjectId || '',
+        item.summary || '',
+        item.status || '',
+      ]),
+      hypotheses: (document.hypotheses || []).map((item) => [
+        item.id || '',
+        item.title || '',
+        item.status || '',
+        item.confirmer || '',
+        item.confirmationBasis || '',
+      ]),
+      typedEntities: document.typedEntities || [],
+      relationships: document.relationships || [],
+    }),
+  );
+}
+
+function shortHash(value) {
+  return createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
+}
+
+function conceptRefs(text) {
+  const refs = [];
+  for (const [type, pattern] of CONCEPT_PATTERNS) {
+    for (const match of String(text).matchAll(pattern)) {
+      const title = String(match[1] || '').trim();
+      if (!title) {
+        continue;
+      }
+      refs.push({
+        pageId: `concepts/${type}-${slug(title)}`,
+        title,
+        entityType: type,
+        kind: 'concept',
+      });
+    }
+  }
+  return refs;
+}
+
+function restoreUnchangedModelPages(pages, documents, previous, hashes) {
+  if (!previous?.pages || !previous.hashes) {
+    return;
+  }
+  const locators = new Set(
+    documents
+      .filter((document) => previous.hashes[document.id] === hashes[document.id] && !document.stale)
+      .map((document) => document.locator || document.id),
+  );
+  if (locators.size === 0) {
+    return;
+  }
+  for (const page of previous.pages) {
+    if (page.distillation !== 'model' || isCatalog(page.pageId) || String(page.pageId).startsWith('archive/')) {
+      continue;
+    }
+    const refs = page.sourceRefs || [];
+    if (refs.length > 0 && refs.every((ref) => locators.has(ref))) {
+      pages.set(page.pageId, {
+        ...page,
+        links: [...(page.links || [])],
+        sourceRefs: [...refs],
+        access: page.access ? page.access.map((entry) => ({ ...entry })) : page.access,
+        sections: page.sections ? page.sections.map((section) => ({ ...section, vector: section.vector ? [...section.vector] : section.vector })) : page.sections,
+        vector: page.vector ? [...page.vector] : page.vector,
+      });
+    }
+  }
+}
+
+function applyLifecycle(pages, previousPages = [], at = '') {
+  const previous = new Map((previousPages || []).filter((page) => !isCatalog(page.pageId)).map((page) => [page.pageId, page]));
+  const entries = [];
+  const supersededNow = new Set();
+  for (const [pageId, page] of pages) {
+    if (isCatalog(pageId) || String(pageId).startsWith('archive/')) {
+      continue;
+    }
+    const old = previous.get(pageId);
+    if (!old) {
+      continue;
+    }
+    if (page.status === 'knowledge.pageStale') {
+      if (old.status !== 'knowledge.pageStale') {
+        entries.push({ at, action: 'stale', pageId });
+      }
+      continue;
+    }
+    if (old.status === 'knowledge.pageStale' && page.status === 'knowledge.pageActive') {
+      page.status = 'knowledge.pageRevalidated';
+      entries.push({ at, action: 'revalidate', pageId });
+    }
+    const living =
+      old.status === 'knowledge.pageActive' ||
+      old.status === 'knowledge.pageRevalidated' ||
+      String(old.status || '').startsWith('knowledge.claim');
+    const nextLiving = page.status === 'knowledge.pageActive' || page.status === 'knowledge.pageRevalidated' || String(page.status || '').startsWith('knowledge.claim');
+    if (living && nextLiving && old.body !== page.body) {
+      const archiveId = `archive/${shortHash(old.body)}/${pageId}`;
+      pages.set(archiveId, {
+        ...old,
+        pageId: archiveId,
+        status: 'knowledge.pageSuperseded',
+        supersededBy: pageId,
+        links: [pageId],
+        access: old.access || page.access || [],
+      });
+      supersededNow.add(pageId);
+      entries.push({ at, action: 'supersede', pageId, archiveId });
+    }
+  }
+  for (const old of previousPages || []) {
+    if (old.status !== 'knowledge.pageSuperseded' || !old.supersededBy) {
+      continue;
+    }
+    if (!supersededNow.has(old.supersededBy)) {
+      if (!pages.has(old.pageId)) {
+        pages.set(old.pageId, { ...old, links: [...(old.links || [])], access: old.access ? [...old.access] : old.access });
+      }
+      continue;
+    }
+    pages.set(old.pageId, {
+      ...old,
+      status: 'knowledge.pageArchived',
+      links: old.supersededBy ? [old.supersededBy] : [...(old.links || [])],
+    });
+    entries.push({ at, action: 'archive', pageId: old.pageId });
+  }
+  return entries;
+}
+
+function sectionsOf(body) {
+  return String(body || '')
+    .split(/\n(?=## )/)
+    .filter((part) => part.startsWith('## '))
+    .map((part) => ({
+      heading: part.split('\n')[0].replace(/^##\s+/, '').trim(),
+      text: part,
+      hash: shortHash(part),
+    }))
+    .filter((part) => part.heading);
+}
+
+async function embedPages(pageList, embedder, previousPages = []) {
+  if (!isDenseEmbedder(embedder)) {
+    return;
+  }
+  const previous = new Map((previousPages || []).map((page) => [page.pageId, page]));
+  const pending = [];
+  for (const page of pageList) {
+    if (isCatalog(page.pageId) || String(page.pageId).startsWith('archive/') || RETIRED.has(page.status)) {
+      continue;
+    }
+    const hash = shortHash(page.body || '');
+    page.embedHash = hash;
+    const old = previous.get(page.pageId);
+    if (old?.embedHash === hash && old.vectorKind === 'dense' && (Array.isArray(old.vector) || old.vectorId)) {
+      if (Array.isArray(old.vector)) {
+        page.vector = old.vector;
+      }
+      if (old.vectorId) {
+        page.vectorId = old.vectorId;
+      }
+      page.vectorKind = old.vectorKind;
+      page.sections = old.sections;
+      continue;
+    }
+    pending.push(page);
+  }
+  if (pending.length === 0) {
+    return;
+  }
+  const entries = [];
+  for (const page of pending) {
+    entries.push({ role: 'document', title: page.title, text: page.body, page, section: null });
+    for (const section of sectionsOf(page.body)) {
+      entries.push({ role: 'document', title: section.heading, text: section.text, page, section });
+    }
+  }
+  const vectors = await denseVectors(embedder, entries);
+  const grouped = new Map();
+  entries.forEach((entry, index) => {
+    const vector = asVector(vectors[index]);
+    if (!vector) {
+      return;
+    }
+    if (!entry.section) {
+      entry.page.vector = vector;
+      entry.page.vectorKind = 'dense';
+      return;
+    }
+    const list = grouped.get(entry.page.pageId) || [];
+    list.push({ heading: entry.section.heading, hash: entry.section.hash, vector, vectorKind: 'dense' });
+    grouped.set(entry.page.pageId, list);
+  });
+  for (const page of pending) {
+    if (grouped.has(page.pageId)) {
+      page.sections = grouped.get(page.pageId);
+    }
+  }
+}
+
+async function syncVectorIndex(pageList, previousPages, vectorIndex) {
+  const records = [];
+  const liveIds = new Set();
+  for (const page of pageList) {
+    if (isCatalog(page.pageId) || RETIRED.has(page.status) || String(page.pageId).startsWith('archive/')) {
+      delete page.vector;
+      delete page.vectorId;
+      if (Array.isArray(page.sections)) {
+        page.sections = page.sections.map((section) => ({ heading: section.heading, hash: section.hash }));
+      }
+      continue;
+    }
+    if (Array.isArray(page.vector)) {
+      const id = vectorPointId(page.pageId);
+      records.push({ id, values: page.vector, metadata: { pageId: page.pageId, heading: '' } });
+      page.vectorId = id;
+      page.vectorKind = 'dense';
+      delete page.vector;
+    }
+    if (page.vectorId) {
+      liveIds.add(page.vectorId);
+    }
+    const sections = [];
+    for (const section of page.sections || []) {
+      if (!section?.heading) {
+        continue;
+      }
+      if (Array.isArray(section.vector)) {
+        const id = vectorPointId(page.pageId, section.heading);
+        records.push({ id, values: section.vector, metadata: { pageId: page.pageId, heading: section.heading } });
+        sections.push({ heading: section.heading, hash: section.hash, vectorId: id, vectorKind: 'dense' });
+        liveIds.add(id);
+        continue;
+      }
+      if (section.vectorId) {
+        sections.push({
+          heading: section.heading,
+          hash: section.hash,
+          vectorId: section.vectorId,
+          vectorKind: section.vectorKind || 'dense',
+        });
+        liveIds.add(section.vectorId);
+      }
+    }
+    if (Array.isArray(page.sections)) {
+      page.sections = sections;
+    }
+  }
+  if (records.length > 0) {
+    await vectorIndex.upsert(records);
+  }
+  const stale = [];
+  for (const page of previousPages || []) {
+    if (page?.vectorId && !liveIds.has(page.vectorId)) {
+      stale.push(page.vectorId);
+    }
+    for (const section of page?.sections || []) {
+      if (section?.vectorId && !liveIds.has(section.vectorId)) {
+        stale.push(section.vectorId);
+      }
+    }
+  }
+  if (typeof vectorIndex.remove === 'function' && stale.length > 0) {
+    await vectorIndex.remove(stale);
+  }
+}
+
+function bitbucketMode(raw = []) {
+  if ((raw || []).some((item) => item.source === 'bitbucket' && item.origin === 'repository' && !item.stale)) {
+    return 'repository';
+  }
+  if ((raw || []).some((item) => item.source === 'bitbucket' && !item.stale)) {
+    return 'recorded_evidence';
+  }
+  return 'not_connected';
+}
+
+function rerankBonus(hit, terms) {
+  const title = new Set(indexTokens(hit.title));
+  const heading = new Set(indexTokens(hit.section || ''));
+  let bonus = 0;
+  for (const term of new Set(terms)) {
+    if (title.has(term)) {
+      bonus += 3;
+    }
+    if (heading.has(term)) {
+      bonus += 2;
+    }
+  }
+  if (hit.status === 'knowledge.claimConfirmed') {
+    bonus += 2;
+  }
+  if (hit.status === 'knowledge.claimUnconfirmed' || hit.status === 'knowledge.claimRecorded') {
+    bonus -= 1;
+  }
+  return bonus;
 }
 
 function extractRefs(text, documentId, evidenceTypes = new Map()) {
@@ -590,24 +1199,8 @@ function linkLine(pageIds) {
   return pageIds.map((pageId) => `[[${pageId}]]`).join(' ');
 }
 
-function indexTokens(text) {
-  const source = String(text ?? '');
-  const words = source
-    .split(/[^\p{L}\p{N}.]+/u)
-    .flatMap((term) => {
-      if (/^\d+\.\d+\.\d+$/.test(term)) {
-        return [term];
-      }
-      return term.split('.').filter((part) => part.length >= 2 && !/^\d+$/.test(part));
-    })
-    .map((term) => term.toLowerCase());
-  const codes = source.match(/\b[45]\d{2}\b/g) || [];
-  const versions = source.match(/\b\d+\.\d+\.\d+\b/g) || [];
-  return [...words, ...codes, ...versions];
-}
-
 function rankBm25(pages, terms) {
-  const docs = pages.map((page) => ({ page, tokens: indexTokens(`${page.title}\n${page.body}`) }));
+  const docs = pages.map((page) => ({ page, tokens: indexTokens(indexedText(page)) }));
   const average = docs.reduce((sum, doc) => sum + doc.tokens.length, 0) / docs.length || 1;
   const total = docs.length;
   return docs
@@ -631,7 +1224,7 @@ function rankBm25(pages, terms) {
 }
 
 function rankTfidf(pages, terms) {
-  const docs = pages.map((page) => ({ page, tokens: indexTokens(`${page.title}\n${page.body}`) }));
+  const docs = pages.map((page) => ({ page, tokens: indexTokens(indexedText(page)) }));
   const total = docs.length;
   return docs
     .map((doc) => {
@@ -661,6 +1254,9 @@ function fuseRanks(rankings) {
     ranking.forEach((item, index) => {
       const current = scores.get(item.page.pageId) || { page: item.page, score: 0 };
       current.score += 1 / (RRF_K + index + 1);
+      if (item.section) {
+        current.section = item.section;
+      }
       scores.set(item.page.pageId, current);
     });
   }
@@ -675,12 +1271,14 @@ function countTokens(tokens) {
   return counts;
 }
 
-function toHit(page, score) {
+function toHit(page, score, section) {
   return {
     pageId: page.pageId,
     title: page.title,
-    summary: page.body.slice(0, 180),
+    summary: String(page.body || '').slice(0, 180),
     sourceRefs: page.sourceRefs,
+    status: page.status,
+    ...(section ? { section } : {}),
     ...(score == null ? {} : { score: Number(score.toFixed(4)) }),
   };
 }
@@ -694,15 +1292,28 @@ function organizationEntity(problem) {
   return [{ type: 'customer', id: String(id), title: organization.name || String(id) }];
 }
 
-function uploadDocument(title, body, at) {
+function normalizeSourceDocument({ kind, title, text, at }) {
+  const titleText = String(title ?? '').trim();
+  const body = String(text ?? '').trim();
+  if (!titleText || !body) {
+    throw uploadError('upload requires a title and text', 'upload_required');
+  }
+  if (body.length > UPLOAD_LIMIT) {
+    throw uploadError('upload text is too long', 'upload_too_long');
+  }
+  return uploadDocument(titleText, body, at, kind);
+}
+
+function uploadDocument(title, body, at, source = 'upload') {
+  const kind = source === 'upload' || EXTERNAL_KINDS.has(source) ? source : 'upload';
   const stamp = String(at ?? '');
   const digest = createHash('sha256').update(`${stamp}\n${title}\n${body}`).digest('hex').slice(0, 12);
   return {
-    id: `upload-${digest}`,
-    source: 'upload',
+    id: `${kind}-${digest}`,
+    source: kind,
     title,
     text: body,
-    locator: `upload:${digest}`,
+    locator: `${kind}:${digest}`,
     uploadedAt: stamp,
   };
 }
@@ -771,7 +1382,8 @@ function dedupeRefs(refs) {
   return result;
 }
 
-function rememberEntity(pages, ref, sourceId, locator) {
+function rememberEntity(pages, ref, sourceId, locator, access = []) {
+  const kind = ref.kind === 'concept' ? 'concept' : 'entity';
   const existing = pages.get(ref.pageId);
   if (existing) {
     if (!existing.links.includes(sourceId)) {
@@ -784,6 +1396,7 @@ function rememberEntity(pages, ref, sourceId, locator) {
     if (ref.entityType && !existing.tags.includes(ref.entityType)) {
       existing.tags.push(ref.entityType);
     }
+    existing.access = mergeAccess([...(existing.access || []), ...access]);
     return;
   }
   pages.set(ref.pageId, {
@@ -791,14 +1404,15 @@ function rememberEntity(pages, ref, sourceId, locator) {
     title: ref.title,
     status: 'knowledge.pageActive',
     sourceRefs: [locator],
-    tags: ['entity', ref.entityType].filter(Boolean),
+    access: mergeAccess(access),
+    tags: [kind, ref.entityType].filter(Boolean),
     links: [sourceId],
     relations: [{ type: 'mentioned_by', target: sourceId }],
     body: [`${ref.title} 来自原文。`, linkLine([sourceId])].join('\n'),
   });
 }
 
-function claimPages(document, sourceId, links, locator) {
+function claimPages(document, sourceId, links, locator, access = []) {
   if (document.source !== 'problem') {
     return [];
   }
@@ -816,9 +1430,11 @@ function claimPages(document, sourceId, links, locator) {
         locator,
         sourceId,
         links,
+        access,
         snippet: item.summary || '',
         pointer: item.sourceLocator || item.sourceObjectId || locator,
         note: '这条主张来自已记录的证据，不是已验证事实。',
+        evidence: true,
       }),
     );
   }
@@ -832,6 +1448,7 @@ function claimPages(document, sourceId, links, locator) {
         locator,
         sourceId,
         links,
+        access,
         snippet: item.title || '',
         pointer: locator,
         note: confirmed
@@ -843,13 +1460,15 @@ function claimPages(document, sourceId, links, locator) {
   return pages;
 }
 
-function claimPage({ pageId, title, status, locator, sourceId, links, snippet, pointer, note }) {
+function claimPage({ pageId, title, status, locator, sourceId, links, access, snippet, pointer, note, evidence = false }) {
   return {
     pageId,
     title,
     status,
     sourceRefs: [locator],
-    tags: ['claim'],
+    sourceDocumentId: sourceId.replace(/^sources\//, ''),
+    access: mergeAccess(access),
+    tags: evidence ? ['claim', 'evidence'] : ['claim'],
     links: [sourceId, ...links],
     relations: [{ type: 'evidenced_by', target: sourceId }],
     body: [note, `证据片段：${snippet}`, `定位：${pointer}`, linkLine([sourceId, ...links])].filter(Boolean).join('\n'),
@@ -877,8 +1496,11 @@ function observedOntology(pages) {
 }
 
 function pageTone(status) {
-  if (status === 'knowledge.claimConfirmed') {
+  if (status === 'knowledge.claimConfirmed' || status === 'knowledge.pageRevalidated') {
     return 'success';
+  }
+  if (status === 'knowledge.pageSuperseded' || status === 'knowledge.pageArchived') {
+    return 'neutral';
   }
   if (status === 'knowledge.pageStale' || status === 'knowledge.claimUnconfirmed' || status === 'knowledge.claimRecorded') {
     return 'warning';

@@ -181,6 +181,31 @@ export const CREATE_CONFIRMATIONS = `CREATE TABLE IF NOT EXISTS hypothesis_confi
   PRIMARY KEY (problem_id, hypothesis_id)
 )`;
 
+export const CREATE_WIKI_DOCUMENTS = `CREATE TABLE IF NOT EXISTS wiki_documents (
+  page_id VARCHAR(191) PRIMARY KEY,
+  title VARCHAR(500) NOT NULL,
+  summary VARCHAR(240) NOT NULL,
+  source_refs VARCHAR(2000) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  token_count INT NOT NULL,
+  tags VARCHAR(500) NOT NULL
+)`;
+
+export const CREATE_WIKI_POSTINGS = `CREATE TABLE IF NOT EXISTS wiki_postings (
+  term VARCHAR(64) NOT NULL,
+  page_id VARCHAR(191) NOT NULL,
+  tf INT NOT NULL,
+  PRIMARY KEY (term, page_id)
+)`;
+
+export const CREATE_WIKI_LINKS = `CREATE TABLE IF NOT EXISTS wiki_links (
+  source_id VARCHAR(191) NOT NULL,
+  target_id VARCHAR(191) NOT NULL,
+  context_snippet VARCHAR(300) NOT NULL,
+  PRIMARY KEY (source_id, target_id),
+  KEY wiki_links_target (target_id)
+)`;
+
 const runner = migrationRunner
   .enqueue('v001_create_problems', CREATE_PROBLEMS)
   .enqueue('v002_create_problem_tickets', CREATE_PROBLEM_TICKETS)
@@ -202,7 +227,10 @@ const runner = migrationRunner
   .enqueue('v018_create_agent_steps', CREATE_AGENT_STEPS)
   .enqueue('v019_create_problem_observations', CREATE_OBSERVATIONS)
   .enqueue('v020_add_knowledge_hypothesis', ADD_KNOWLEDGE_HYPOTHESIS)
-  .enqueue('v021_add_knowledge_body', ADD_KNOWLEDGE_BODY);
+  .enqueue('v021_add_knowledge_body', ADD_KNOWLEDGE_BODY)
+  .enqueue('v022_create_wiki_documents', CREATE_WIKI_DOCUMENTS)
+  .enqueue('v023_create_wiki_postings', CREATE_WIKI_POSTINGS)
+  .enqueue('v024_create_wiki_links', CREATE_WIKI_LINKS);
 
 export const applyMigrations = () => runner.run();
 

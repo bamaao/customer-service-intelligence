@@ -73,9 +73,6 @@ permissions:
     - read:confluence-content.all
     - write:confluence-content
     - write:servicedesk-request
-    - read:repository:bitbucket
-    - read:pullrequest:bitbucket
-    - read:pipeline:bitbucket
   external:
     fetch:
       backend:

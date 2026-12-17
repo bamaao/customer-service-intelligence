@@ -4,7 +4,7 @@
 
 **Goal:** 在已有 UI Kit 页面上，按 v2 路线把 Customer Service Intelligence 做成可恢复的客服智能应用。
 
-**Architecture:** 页面继续用 Forge UI Kit，不改 Custom UI。现场调查状态在 Forge SQL，由 Node resolver 读写。知识编译也在 Node resolver：从已保存的问题和 Confluence 标题生成 Wiki 页面、BM25、TF-IDF 和链接图，写入 Object Store。Rust 容器仍提供样例读快照，不编译知识，也不是现场调查引擎。容器没有 Forge SQL 接口。
+**Architecture:** 页面继续用 Forge UI Kit，不改 Custom UI。现场调查状态在 Forge SQL，由 Node resolver 读写。知识编译也在 Node resolver：从已保存的问题和 Confluence 标题生成 Wiki 页面，稠密向量写入 Vectorize，关键词和链接写入 Forge SQL，原文写入 Object Store。没有安装或没有队列权限时，页面返回空结果，不填示例工单。Rust 容器不编译知识，默认进程也不提供示例快照。容器没有 Forge SQL 接口。
 
 **Tech Stack:** Forge UI Kit、`@forge/react` resolver、Rust、Axum、Forge Container（Preview）、Forge SQL、Forge Object Store。
 
@@ -14,7 +14,7 @@
 
 ## 已经写进代码的部分
 
-UI Kit 页面和左侧导航已经接上。已安装时，工作台和工单读 Jira，问题解决读 Forge SQL，知识页编译这些记录。未安装时，工作台、工单、问题、客户仍标明 sample。知识页显示尚未编译，计数为 0，不显示样例条目。页面：
+UI Kit 页面和左侧导航已经接上。已安装时，工作台和工单读 Jira，问题解决读 Forge SQL，知识页编译这些记录。未安装或没有队列权限时，这些页面说明没有站点数据，不显示示例工单、客户或指标。知识页显示尚未编译，计数为 0。页面：
 
 - Service Workspace
 - Ticket Intelligence
@@ -24,9 +24,9 @@ UI Kit 页面和左侧导航已经接上。已安装时，工作台和工单读 
 
 这五个页面按一条流程衔接：工作台打开工单，工单进入该工单的调查，调查再打开该客户和知识沉淀。没有单独的关系页。
 
-应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 7.0.0，服务 key 是 `csi`。7.0.0 已部署并升级安装，主版本来自新增 Confluence 正文读取和出站访问。嵌入变量还没有设置，所以已安装检索仍不含稠密向量。
+应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 8.3.0，服务 key 是 `csi`。8.3.0 已部署。主版本 8 来自新增 `write:servicedesk-request`。Cloudflare 账号和令牌已写入 development 变量。稠密最近邻走 Vectorize，关键词走 `wiki_postings`，链接走 `wiki_links`。要在知识页再编译一次，这三路索引才会写入。
 
-`csi-service` 已有 Problem 调查状态。`PRB-00128` 的步骤、证据、假设放在可替换的 `InvestigationStore` 后面，当前实现是进程内 `MemoryStore`。诊断和人工审核只追加任务与审计，假设保持未确认。
+`csi-service` 的调查状态放在可替换的 `InvestigationStore` 后面。默认进程是空的 `MemoryStore`，不预置问题。诊断和人工审核只追加任务与审计，假设保持未确认。页面不调用这些接口。
 
 页面仍然只调用 resolver。工作台、工单、问题和客户在未安装时仍可能读到容器样例或本地样例。知识页不读 `/v1/knowledge`。
 
@@ -148,3 +148,15 @@ Ingest 每次最多编译 4 篇未过期原文。综合、实体和主张必须�
 ### 18. 代码变更、部署记录与客户通知（代码已写，未部署）
 
 计划在 `docs/plans/2026-12-17-pre-sources.md`。Forge 不能读 Jira 内部的开发面板。拉取请求、提交和部署改走 Bitbucket：最多 2 个工作区、每个工作区最近 5 个仓库、每类最多 5 条。部署必须对上工单号，或对上这次已经匹配到的提交。没有权限时结果为空。命中先待决定，接受后只是证据。批准后的客户回复发表一条公开评论，由服务台按“公开评论已添加”通知客户。应用只记下评论编号。清单增加 Bitbucket 读取权限和 `write:servicedesk-request`，Bitbucket 不是必需安装。下次部署要管理员重新同意，这次不部署。`npm test` 105 项通过。
+
+### 19. Wiki 缺口收口（代码已写，未部署）
+
+计划在 `docs/plans/2026-12-17-wiki-rag-closure.md`。未变化的原文不再重复调用 Ingest 和嵌入。语料里有 `wiki/index` 和只追加的 `wiki/log`。概念标注写成 `concepts/` 页。稠密向量按 H2 另存，命中可以带章节。派生页保存来源访问条目；Jira、Confluence 或仓库拉取里任一受限来源当前不可见，这页就不返回，目录和日志也不列出它。正文变化时旧正文进入已取代，再次被取代则归档。过期原文重新出现时当前页改为已复验。融合之后有独立重排。监控、日志和外部资料只接受页面提交的文本，不连接外部系统。手动编译对最多 3 个工单号调用已有的 Bitbucket `changes()`。`npm test` 111 项通过。这次不部署。
+
+### 20. 外接稠密向量索引（代码已写，未部署）
+
+稠密最近邻改走 Cloudflare Vectorize，索引名 `csi-wiki`，1024 维，余弦。编译时把 bge-m3 向量写入该索引，词条只留向量编号；查询向索引取最多 50 条，再丢掉当前用户看不见的词条。没有 Vectorize 客户端时，仍把向量留在语料里做内存余弦。Gemini 768 维不进这个索引。令牌需要 `Vectorize Write`。清单没有新的出站主机。Bitbucket 的工作区权限不能和 Jira、Confluence 的站点权限放在同一个应用里，这三项读取权限已从清单去掉，没有权限时代码变更结果仍为空。`npm test` 116 项通过。development 8.0.0 已部署，并升级安装到 `one-atlas-jjmz.atlassian.net` 的 Jira。主版本来自新增 `write:servicedesk-request`。
+
+### 21. 倒排表与链接表
+
+关键词索引写入 Forge SQL 的 `wiki_postings`，文档长度在 `wiki_documents`，链接和上下文片段在 `wiki_links`。编译替换这三张表。搜索按查询词读取倒排，再沿出链加权；图扩展可读出链、入链和最多两跳。零入度页面由 `wiki_documents` 对 `wiki_links` 的差集得到。稠密向量仍走 Vectorize。没有 SQL 索引时，BM25 和链接仍在内存里现算。编译同时把 `knowledge-base/SCHEMA.md`、`knowledge-base/wiki/lint_report.md`、原文和词条 Markdown 写入 Forge Object Store。`npm test` 121 项通过。

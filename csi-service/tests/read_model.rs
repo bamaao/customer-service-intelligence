@@ -22,88 +22,28 @@ async fn health_is_ok() {
 }
 
 #[tokio::test]
-async fn workspace_keeps_queue_counts_as_records() {
-    let (status, body) = get_json("/v1/workspace").await;
+async fn site_reads_do_not_invent_records() {
+    let (status, workspace) = get_json("/v1/workspace").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["metrics"][1]["label"], "High priority");
-    assert_eq!(body["metrics"][1]["value"], 16);
-    assert_eq!(body["tickets"][0]["key"], "JSM-1024");
-    assert_eq!(body["source"]["kind"], "sample");
-    assert_eq!(body["source"]["reason"], "sample_snapshot");
-}
+    assert_eq!(workspace["found"], false);
+    assert_eq!(workspace["source"]["kind"], "unavailable");
+    assert!(workspace.get("tickets").is_none());
+    assert!(workspace.get("metrics").is_none());
 
-#[tokio::test]
-async fn ticket_conclusion_stays_a_hypothesis() {
-    let (status, body) = get_json("/v1/tickets/JSM-1024").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["found"], true);
-    assert_eq!(
-        body["ticket"]["conclusion"]["status"],
-        "Hypothesis under review"
-    );
-    assert!(
-        body["ticket"]["conclusion"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("connection pool")
-    );
-}
+    let (_, ticket) = get_json("/v1/tickets/JSM-1024").await;
+    assert_eq!(ticket["found"], false);
+    assert_eq!(ticket["ticketKey"], "JSM-1024");
+    assert!(ticket.get("ticket").is_none());
 
-#[tokio::test]
-async fn linked_ticket_has_no_analysis() {
-    let (status, body) = get_json("/v1/tickets/JSM-1030").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["found"], true);
-    assert_eq!(body["ticket"]["summary"], "Linked to PRB-00128");
-    assert!(body["ticket"].get("priority").is_none());
-    assert!(body["ticket"].get("conclusion").is_none());
-}
+    let (_, problem) = get_json("/v1/problems/PRB-00128").await;
+    assert_eq!(problem["found"], false);
+    assert_eq!(problem["problemId"], "PRB-00128");
+    assert!(problem.get("problem").is_none());
 
-#[tokio::test]
-async fn unknown_ticket_is_not_found() {
-    let (status, body) = get_json("/v1/tickets/JSM-9999").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["found"], false);
-    assert_eq!(body["ticketKey"], "JSM-9999");
-}
-
-#[tokio::test]
-async fn investigation_stops_at_root_cause() {
-    let (status, body) = get_json("/v1/problems/PRB-00128").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["problem"]["steps"].as_array().unwrap().len(), 6);
-    assert_eq!(body["problem"]["steps"][3]["status"], "In Progress");
-    assert_eq!(
-        body["problem"]["hypotheses"][0]["likelihood"],
-        "More likely"
-    );
-    assert!(body["problem"]["hypotheses"][1].get("likelihood").is_none());
-    assert!(
-        body["problem"]["hypotheses"][1]
-            .get("contradicting")
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn problem_shell_has_no_investigation() {
-    let (status, body) = get_json("/v1/problems/PRB-00112").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["problem"]["summary"], "Login authentication failed");
-    assert!(body["problem"].get("steps").is_none());
-}
-
-#[tokio::test]
-async fn customer_sla_states_a_rule() {
-    let (status, body) = get_json("/v1/customers/acme").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["customer"]["sla"][0]["status"], "At risk");
-    assert!(
-        body["customer"]["sla"][0]["basis"]
-            .as_str()
-            .unwrap()
-            .contains("have not breached")
-    );
+    let (_, customer) = get_json("/v1/customers/acme").await;
+    assert_eq!(customer["found"], false);
+    assert_eq!(customer["customerId"], "acme");
+    assert!(customer.get("customer").is_none());
 }
 
 #[tokio::test]

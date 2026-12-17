@@ -110,18 +110,24 @@ export const IncidentIntelligence = () => {
     return <Spinner size="large" label={text('incident.loading')} />;
   }
 
-  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
+  if (data.source?.kind === 'unavailable') {
+    return (
+      <Stack space="space.300">
+        <Heading size="medium" as="h1">
+          {text('nav.incidentIntelligence')}
+        </Heading>
+        <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+          <Text>{text(`workspace.blocked.${data.source.reason}`)}</Text>
+        </SectionMessage>
+      </Stack>
+    );
+  }
 
   return (
     <Stack space="space.300">
       <Heading size="medium" as="h1">
         {text('nav.incidentIntelligence')}
       </Heading>
-      {sampleNotice ? (
-        <SectionMessage appearance="information" title={text('incident.sampleTitle')}>
-          <Text>{text(`incident.sample.${sampleNotice}`)}</Text>
-        </SectionMessage>
-      ) : null}
       <SectionMessage appearance="information" title={text('incident.correlationTitle')}>
         <Text>{text('incident.notRootCause')}</Text>
       </SectionMessage>

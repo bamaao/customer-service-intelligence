@@ -43,29 +43,6 @@
     "unavailable": "页面导航不可用",
     "opening": "正在打开工作台"
   },
-  "workspace": {
-    "couldNotLoad": "工作台数据加载失败",
-    "unavailable": "工作台暂时无法加载",
-    "loading": "正在加载工作台",
-    "ticket": "工单",
-    "customerIssue": "客户问题",
-    "priority": "优先级",
-    "status": "状态",
-    "metricOpen": "未关闭工单",
-    "metricHigh": "高优先级",
-    "metricSla": "SLA 风险",
-    "metricUnassigned": "未分配",
-    "sampleTitle": "样例数据",
-    "sample": {
-      "jsm_not_connected": "这些数字是样例。安装到 Jira 站点之后，这里才会显示队列统计。",
-      "permission_denied": "这些数字是样例。当前账号需要 JSM 队列的读取权限。",
-      "sample_snapshot": "这些数字来自服务里的样例快照。"
-    },
-    "overview": "工作概览",
-    "empty": "当前没有待处理工单。",
-    "alert": "智能分析提醒",
-    "suggestion": "建议：{suggestion}"
-  },
   "ticket": {
     "sampleTitle": "样例数据",
     "sample": {
@@ -81,6 +58,8 @@
     "unavailable": "工单分析暂时无法加载",
     "loading": "正在加载工单分析",
     "notFound": "没有这张工单",
+    "chooseTitle": "先选择工单",
+    "chooseBody": "从工作台打开一张工单。这一页不显示示例工单。",
     "noUnderstanding": "还没有问题理解",
     "noUnderstandingBody": "这张工单尚未生成问题理解、关联证据和分析结论。",
     "description": "问题描述",
@@ -235,6 +214,8 @@
     "unavailable": "问题解决过程暂时无法加载",
     "loading": "正在加载问题解决过程",
     "notFound": "没有这个问题",
+    "chooseTitle": "先选择问题",
+    "chooseBody": "从工单进入调查。这一页不打开示例问题。",
     "heading": "问题 {id}",
     "notStarted": "调查尚未展开",
     "linkedWithSummary": "{summary}已关联到客户，还没有可恢复的调查快照。",
@@ -356,11 +337,14 @@
     "stepLinks": "链接",
     "stepIndex": "检索索引",
     "stepCount": "{count}",
-    "stepIndexLive": "BM25、TF-IDF、链接图",
-    "stepIndexDense": "BM25、稠密向量和链接图",
+    "stepIndexLive": "BM25、TF-IDF、链接图，融合后再重排",
+    "stepIndexDense": "BM25、H2 稠密向量和链接图，融合后再重排",
     "stepNotRun": "没有运行",
     "pageActive": "已编译",
     "pageStale": "来源已不在这次拉取里",
+    "pageRevalidated": "来源重新出现，这页已复验",
+    "pageSuperseded": "已被新正文取代",
+    "pageArchived": "更早的正文已归档",
     "claimRecorded": "已记录，不是已验证事实",
     "claimConfirmed": "已确认假设",
     "claimUnconfirmed": "未经确认的假设",
@@ -372,14 +356,26 @@
       "schedule": "每小时定时"
     },
     "bitbucket": {
+      "repository": "代码变更来自 Bitbucket 仓库里和工单号对得上的拉取请求、提交和部署。",
       "recorded_evidence": "代码变更只收录调查里已经记下的拉取请求，没有读取 Bitbucket。",
       "not_connected": "没有已记录的拉取请求，也没有连接 Bitbucket。"
+    },
+    "kind": {
+      "upload": "上传",
+      "monitor": "监控",
+      "log": "日志",
+      "external": "外部资料"
     },
     "vector": {
       "dense": "这次编译写入了稠密向量。",
       "bge-m3": "稠密向量来自 Cloudflare 的 bge-m3。页面和查询使用同一个模型。",
+      "bge-m3-vectorize": "稠密向量来自 Cloudflare 的 bge-m3，最近邻查询走 Vectorize 索引 csi-wiki。词条里只保留向量编号，不保存向量本身。",
       "gemini-embedding-2": "稠密向量来自 gemini-embedding-2。免费档会把这些文本用于改进 Google 产品，工单和 Confluence 正文应使用付费档。",
       "not_configured": "没有配置嵌入模型，检索不含稠密向量。"
+    },
+    "lexical": {
+      "postings": "关键词走 Forge SQL 倒排表 wiki_postings，链接走 wiki_links。查询按词和边读取，不把整份正文重新分词。",
+      "memory": "关键词和链接还在内存里现算。下一次编译会写入倒排表和链接表。"
     },
     "compiler": {
       "llama": "写时编译、查询路由和 Lint 使用 Cloudflare 的 Llama 3.3 70B。没有密钥时这三步不发请求。",
@@ -415,6 +411,26 @@
     "query": "搜索证据",
     "open": "打开调查",
     "search": "搜索",
+    "couldNotLoad": "工作台数据加载失败",
+    "unavailable": "工作台暂时无法加载",
+    "blockedTitle": "没有站点数据",
+    "blocked": {
+      "jsm_not_connected": "应用还没有安装到 Jira 站点，这一页不显示队列、工单或客户。",
+      "permission_denied": "当前账号没有读取 JSM 队列的权限，这一页不显示队列、工单或客户。"
+    },
+    "loading": "正在加载工作台",
+    "ticket": "工单",
+    "customerIssue": "客户问题",
+    "priority": "优先级",
+    "status": "状态",
+    "metricOpen": "未关闭工单",
+    "metricHigh": "高优先级",
+    "metricSla": "SLA 风险",
+    "metricUnassigned": "未分配",
+    "overview": "工作概览",
+    "empty": "当前没有待处理工单。",
+    "alert": "智能分析提醒",
+    "suggestion": "建议：{suggestion}",
     "sampleTitle": "样例边界",
     "sample": {
       "jsm_not_connected": "应用还没有安装，这一页没有写入调查。",

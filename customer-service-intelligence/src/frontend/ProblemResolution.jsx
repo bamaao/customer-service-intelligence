@@ -221,6 +221,25 @@ export const ProblemResolution = ({ problemId }) => {
       });
   };
 
+  if (data.source?.kind === 'unavailable') {
+    const choose = data.reason === 'problem_id_required';
+    return (
+      <SectionMessage
+        appearance="warning"
+        title={text(choose ? 'problem.chooseTitle' : 'workspace.blockedTitle')}
+        actions={
+          <SectionMessageAction onClick={() => navigate('/service-workspace')}>
+            {text('common.backToWorkspace')}
+          </SectionMessageAction>
+        }
+      >
+        <Text>
+          {choose ? text('problem.chooseBody') : text(`workspace.blocked.${data.reason}`)}
+        </Text>
+      </SectionMessage>
+    );
+  }
+
   if (!data.found) {
     return (
       <SectionMessage
@@ -234,8 +253,8 @@ export const ProblemResolution = ({ problemId }) => {
               {text('problem.open')}
             </SectionMessageAction>
           ) : (
-            <SectionMessageAction onClick={() => navigate('/problem-resolution/PRB-00128')}>
-              {text('common.viewRecord', { id: 'PRB-00128' })}
+            <SectionMessageAction onClick={() => navigate('/service-workspace')}>
+              {text('common.backToWorkspace')}
             </SectionMessageAction>
           )
         }
@@ -256,15 +275,7 @@ export const ProblemResolution = ({ problemId }) => {
         <Heading size="medium" as="h1">
           {text('problem.heading', { id: problem.id })}
         </Heading>
-        <SectionMessage
-          appearance="information"
-          title={text('problem.notStarted')}
-          actions={
-            <SectionMessageAction onClick={() => navigate('/problem-resolution/PRB-00128')}>
-              {text('common.viewRecord', { id: 'PRB-00128' })}
-            </SectionMessageAction>
-          }
-        >
+        <SectionMessage appearance="information" title={text('problem.notStarted')}>
           <Text>
             {problem.summary
               ? text('problem.linkedWithSummary', { summary: text(problem.summary) })

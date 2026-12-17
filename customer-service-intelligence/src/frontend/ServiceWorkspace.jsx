@@ -132,10 +132,23 @@ export const ServiceWorkspace = () => {
     return <Spinner size="large" label={text('workspace.loading')} />;
   }
 
+  const blocked = data.source?.kind === 'unavailable' ? data.source.reason : null;
+  if (blocked) {
+    return (
+      <Stack space="space.300">
+        <Heading size="large" as="h1">
+          {text('page.title')}
+        </Heading>
+        <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+          <Text>{text(`workspace.blocked.${blocked}`)}</Text>
+        </SectionMessage>
+      </Stack>
+    );
+  }
+
   const metrics = Array.isArray(data.metrics) ? data.metrics : [];
   const tickets = Array.isArray(data.tickets) ? data.tickets : [];
   const insight = data.insight;
-  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
 
   return (
     <Stack space="space.300">
@@ -145,12 +158,6 @@ export const ServiceWorkspace = () => {
         </Heading>
         <Lozenge appearance="success">{text('nav.serviceWorkspace')}</Lozenge>
       </Inline>
-
-      {sampleNotice ? (
-        <SectionMessage appearance="information" title={text('workspace.sampleTitle')}>
-          <Text>{text(`workspace.sample.${sampleNotice}`)}</Text>
-        </SectionMessage>
-      ) : null}
 
       <Inline shouldWrap space="space.200" alignBlock="start">
         {metrics.map((metric) => (

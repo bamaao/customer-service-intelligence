@@ -43,29 +43,6 @@
     "unavailable": "Page navigation is unavailable",
     "opening": "Opening workspace"
   },
-  "workspace": {
-    "couldNotLoad": "Could not load the workspace",
-    "unavailable": "Workspace is unavailable",
-    "loading": "Loading workspace",
-    "ticket": "Ticket",
-    "customerIssue": "Customer issue",
-    "priority": "Priority",
-    "status": "Status",
-    "metricOpen": "Open tickets",
-    "metricHigh": "High priority",
-    "metricSla": "SLA risk",
-    "metricUnassigned": "Unassigned",
-    "sampleTitle": "Sample data",
-    "sample": {
-      "jsm_not_connected": "These figures are sample data. Install the app on a Jira site before they can show the queue.",
-      "permission_denied": "These figures are sample data. This account needs permission to read the JSM queue.",
-      "sample_snapshot": "These figures are sample data from the service snapshot."
-    },
-    "overview": "Work overview",
-    "empty": "No open tickets.",
-    "alert": "Analysis alert",
-    "suggestion": "Suggestion: {suggestion}"
-  },
   "ticket": {
     "sampleTitle": "Sample data",
     "sample": {
@@ -81,6 +58,8 @@
     "unavailable": "Ticket analysis is unavailable",
     "loading": "Loading ticket analysis",
     "notFound": "Ticket not found",
+    "chooseTitle": "Choose a ticket",
+    "chooseBody": "Open a ticket from the workspace. This page does not show an example ticket.",
     "noUnderstanding": "No problem understanding yet",
     "noUnderstandingBody": "This ticket does not yet have problem understanding, related evidence, or an analysis conclusion.",
     "description": "Problem description",
@@ -235,6 +214,8 @@
     "unavailable": "Problem resolution is unavailable",
     "loading": "Loading problem resolution",
     "notFound": "Problem not found",
+    "chooseTitle": "Choose a problem",
+    "chooseBody": "Open an investigation from a ticket. This page does not open an example problem.",
     "heading": "Problem {id}",
     "notStarted": "Investigation has not started",
     "linkedWithSummary": "{summary} is linked to the customer, but there is no recoverable investigation snapshot yet.",
@@ -356,11 +337,14 @@
     "stepLinks": "Links",
     "stepIndex": "Retrieval index",
     "stepCount": "{count}",
-    "stepIndexLive": "BM25, TF-IDF, link graph",
-    "stepIndexDense": "BM25, dense vectors, and the link graph",
+    "stepIndexLive": "BM25, TF-IDF, and the link graph, then a separate rerank",
+    "stepIndexDense": "BM25, H2 dense vectors, and the link graph, then a separate rerank",
     "stepNotRun": "Not run",
     "pageActive": "Compiled",
     "pageStale": "Missing from the latest fetch",
+    "pageRevalidated": "Source returned and this page was revalidated",
+    "pageSuperseded": "Replaced by a newer page body",
+    "pageArchived": "Older body archived",
     "claimRecorded": "Recorded, not a verified fact",
     "claimConfirmed": "Confirmed hypothesis",
     "claimUnconfirmed": "Unconfirmed hypothesis",
@@ -372,14 +356,26 @@
       "schedule": "hourly"
     },
     "bitbucket": {
+      "repository": "Code changes come from Bitbucket pull requests, commits, and deployments that match the issue key.",
       "recorded_evidence": "Code changes include only pull requests already recorded on an investigation. Bitbucket is not read.",
       "not_connected": "No recorded pull request is in the corpus, and Bitbucket is not connected."
+    },
+    "kind": {
+      "upload": "Upload",
+      "monitor": "Monitor",
+      "log": "Log",
+      "external": "External"
     },
     "vector": {
       "dense": "This compile stored dense vectors.",
       "bge-m3": "Dense vectors come from Cloudflare bge-m3. Pages and queries use the same model.",
+      "bge-m3-vectorize": "Dense vectors come from Cloudflare bge-m3. Nearest-neighbor search uses the Vectorize index csi-wiki. Pages keep the vector id and do not store the vector itself.",
       "gemini-embedding-2": "Dense vectors come from gemini-embedding-2. On the free tier Google may use this text to improve its products, so ticket and Confluence text should use a paid key.",
       "not_configured": "No embedding model is configured, so retrieval has no dense vectors."
+    },
+    "lexical": {
+      "postings": "Keywords use the Forge SQL postings table wiki_postings, and links use wiki_links. Search reads terms and edges instead of tokenizing every page again.",
+      "memory": "Keywords and links are still scored in memory. The next compile writes the postings table and the link table."
     },
     "compiler": {
       "llama": "Ingest, query routing, and lint use Cloudflare Llama 3.3 70B. Without credentials those steps make no request.",
@@ -415,6 +411,26 @@
     "query": "Search evidence",
     "open": "Open investigation",
     "search": "Search",
+    "couldNotLoad": "Could not load the workspace",
+    "unavailable": "Workspace is unavailable",
+    "blockedTitle": "No site data",
+    "blocked": {
+      "jsm_not_connected": "The app is not installed on a Jira site, so this page does not show a queue, tickets, or customers.",
+      "permission_denied": "This account cannot read the JSM queue, so this page does not show a queue, tickets, or customers."
+    },
+    "loading": "Loading workspace",
+    "ticket": "Ticket",
+    "customerIssue": "Customer issue",
+    "priority": "Priority",
+    "status": "Status",
+    "metricOpen": "Open tickets",
+    "metricHigh": "High priority",
+    "metricSla": "SLA risk",
+    "metricUnassigned": "Unassigned",
+    "overview": "Work overview",
+    "empty": "No open tickets.",
+    "alert": "Analysis alert",
+    "suggestion": "Suggestion: {suggestion}",
     "sampleTitle": "Sample boundary",
     "sample": {
       "jsm_not_connected": "The app is not installed, so this page did not write an investigation.",

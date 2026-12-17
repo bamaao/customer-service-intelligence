@@ -10,10 +10,7 @@ use serde::Serialize;
 
 use investigation::{CommandResult, ReadResult};
 pub use investigation::{CommandSuccess, Investigation, InvestigationStore, MemoryStore};
-use snapshot::{
-    CustomerResponse, Knowledge, ProblemResponse, TicketResponse, Workspace, customer, knowledge,
-    problem, ticket, workspace,
-};
+use snapshot::{Knowledge, knowledge};
 
 #[derive(Serialize)]
 struct Health {
@@ -24,20 +21,32 @@ async fn health() -> Json<Health> {
     Json(Health { status: "ok" })
 }
 
-async fn workspace_route() -> Json<Workspace> {
-    Json(workspace())
+fn no_site(id_field: Option<(&str, String)>) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "found": false,
+        "reason": "no_site_data",
+        "source": { "kind": "unavailable", "reason": "no_site_data" }
+    });
+    if let Some((field, value)) = id_field {
+        body[field] = serde_json::Value::String(value);
+    }
+    body
 }
 
-async fn ticket_route(Path(key): Path<String>) -> Json<TicketResponse> {
-    Json(ticket(&key))
+async fn workspace_route() -> Json<serde_json::Value> {
+    Json(no_site(None))
 }
 
-async fn problem_route(Path(id): Path<String>) -> Json<ProblemResponse> {
-    Json(problem(&id))
+async fn ticket_route(Path(key): Path<String>) -> Json<serde_json::Value> {
+    Json(no_site(Some(("ticketKey", key))))
 }
 
-async fn customer_route(Path(id): Path<String>) -> Json<CustomerResponse> {
-    Json(customer(&id))
+async fn problem_route(Path(id): Path<String>) -> Json<serde_json::Value> {
+    Json(no_site(Some(("problemId", id))))
+}
+
+async fn customer_route(Path(id): Path<String>) -> Json<serde_json::Value> {
+    Json(no_site(Some(("customerId", id))))
 }
 
 async fn knowledge_route() -> Json<Knowledge> {
@@ -78,12 +87,6 @@ async fn investigation_route(
             problem_id: None,
             reason: None,
         },
-        ReadResult::NoInvestigation => InvestigationBody {
-            found: true,
-            investigation: None,
-            problem_id: Some(id),
-            reason: Some("no_investigation"),
-        },
         ReadResult::Unknown => InvestigationBody {
             found: false,
             investigation: None,
@@ -121,12 +124,6 @@ fn command_body(result: CommandResult, problem_id: String) -> CommandBody {
             reason: None,
             investigation: Some(success.investigation),
         },
-        CommandResult::NoInvestigation => CommandBody {
-            accepted: false,
-            problem_id,
-            reason: Some("no_investigation"),
-            investigation: None,
-        },
         CommandResult::Unknown => CommandBody {
             accepted: false,
             problem_id,
@@ -137,7 +134,7 @@ fn command_body(result: CommandResult, problem_id: String) -> CommandBody {
 }
 
 pub fn app() -> Router {
-    app_with(Arc::new(MemoryStore::seeded()))
+    app_with(Arc::new(MemoryStore::empty()))
 }
 
 pub fn app_with(store: Arc<dyn InvestigationStore>) -> Router {

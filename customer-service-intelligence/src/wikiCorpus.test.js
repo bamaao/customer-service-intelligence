@@ -5,14 +5,18 @@ import {
   compileCorpus,
   documentsFromProblems,
   documentsFromRecordedChanges,
+  documentsFromRepositoryChanges,
   emptyKnowledge,
   expandLinks,
   hybridSearch,
   inspectRaw,
   mergeScheduledSources,
+  normalizeExternalDocument,
   normalizeUpload,
   projectKnowledge,
   readWikiPage,
+  rerankHits,
+  restrictCorpus,
   uploadFromFile,
   withStaleLiveDocuments,
 } from './wikiCorpus.js';
@@ -208,6 +212,189 @@ test('an upload stores text and rejects a non-text file', async () => {
     () => uploadFromFile({ name: 'scan.pdf', type: 'application/pdf', data: Buffer.from('%PDF').toString('base64') }, '2026-12-17T01:00:00.000Z'),
     /text/,
   );
+});
+
+test('an unchanged document skips ingest and embeddings, and the corpus keeps an index and a log', async () => {
+  let ingests = 0;
+  let embeds = 0;
+  const model = {
+    async ingest() {
+      ingests += 1;
+      return { revisions: [] };
+    },
+  };
+  const embedder = {
+    kind: 'dense',
+    embed() {
+      embeds += 1;
+      return [1, 0];
+    },
+  };
+  const first = await compileCorpus([source], { model, embedder, at: '2026-12-17T01:00:00.000Z' });
+  const firstEmbeds = embeds;
+  const second = await compileCorpus([source], { model, embedder, previous: first, at: '2026-12-17T02:00:00.000Z' });
+
+  assert.equal(ingests, 1);
+  assert.equal(embeds, firstEmbeds);
+  assert.equal(firstEmbeds > 0, true);
+  await compileCorpus([source], { model, embedder, previous: second, at: '2026-12-17T03:00:00.000Z' });
+  assert.equal(embeds, firstEmbeds);
+  assert.match(readWikiPage(second, 'wiki/index').body, /\[\[sources\/PRB-7\]\]/);
+  assert.match(readWikiPage(second, 'wiki/log').body, /compile sources\/PRB-7/);
+  assert.equal(second.log.length, first.log.length);
+});
+
+test('a changed page archives the old body, and a returned stale page is revalidated', async () => {
+  const first = await compileCorpus([source], { at: '2026-12-17T01:00:00.000Z' });
+  const changed = await compileCorpus([{ ...source, text: `${source.text}\n新增现象。` }], {
+    previous: first,
+    at: '2026-12-17T02:00:00.000Z',
+  });
+  const superseded = changed.pages.find((page) => page.status === 'knowledge.pageSuperseded');
+  assert.match(superseded.body, /HTTP 504/);
+  assert.equal((await hybridSearch(changed, '504')).some((hit) => hit.status === 'knowledge.pageSuperseded'), false);
+
+  const again = await compileCorpus([{ ...source, text: `${source.text}\n新增现象。\n再变一次。` }], {
+    previous: changed,
+    at: '2026-12-17T03:00:00.000Z',
+  });
+  assert.equal(again.pages.some((page) => page.status === 'knowledge.pageArchived'), true);
+
+  const stale = await compileCorpus(
+    withStaleLiveDocuments(
+      [{ id: 'confluence-1', source: 'confluence', title: '旧页面', text: '旧的连接池说明', locator: 'confluence:1', confluenceId: '1' }],
+      [source],
+    ),
+  );
+  const returned = await compileCorpus(
+    [
+      source,
+      { id: 'confluence-1', source: 'confluence', title: '旧页面', text: '旧的连接池说明', locator: 'confluence:1', confluenceId: '1' },
+    ],
+    { previous: stale },
+  );
+  assert.equal(readWikiPage(returned, 'sources/confluence-1').status, 'knowledge.pageRevalidated');
+});
+
+test('labeled concepts, section vectors, and multi-source visibility stay attached to the compiled pages', async () => {
+  const embedder = {
+    kind: 'dense',
+    embed(text) {
+      return String(text).includes('密码') ? [0, 1] : [1, 0];
+    },
+  };
+  const note = {
+    id: 'note-1',
+    source: 'upload',
+    title: '记录',
+    text: '## 连接池\n池耗尽\n## 登录\n密码错误',
+    locator: 'upload:note-1',
+  };
+  const corpus = await compileCorpus(
+    [
+      note,
+      { id: 'SD-1', source: 'jira', title: '超时', text: '服务：结算 HTTP 504', locator: 'SD-1' },
+      {
+        id: 'confluence-9',
+        source: 'confluence',
+        confluenceId: '9',
+        title: '手册',
+        text: '服务：结算 见 SD-1',
+        locator: 'confluence:9',
+      },
+    ],
+    { embedder },
+  );
+  const concept = readWikiPage(corpus, 'concepts/service-结算');
+  assert.equal(concept.tags.includes('service'), true);
+  assert.equal(concept.access.some((entry) => entry.system === 'jira'), true);
+  assert.equal(concept.access.some((entry) => entry.system === 'confluence'), true);
+  assert.equal(projectKnowledge(corpus).engine.ontology.includes('service'), true);
+  const hits = await hybridSearch(corpus, '密码', { embedder, limit: 5 });
+  assert.equal(hits[0].section, '登录');
+
+  const hidden = restrictCorpus(corpus, new Set(['confluence:9']));
+  assert.equal(readWikiPage(hidden, 'concepts/service-结算'), null);
+  assert.equal(readWikiPage(hidden, 'sources/SD-1') == null, false);
+  assert.equal(readWikiPage(hidden, 'wiki/index').body.includes('结算'), false);
+});
+
+test('rerank prefers a title match over a higher fusion score', () => {
+  const ranked = rerankHits('504', [
+    { pageId: 'body', title: '其他记录', status: 'knowledge.pageActive', score: 0.9 },
+    { pageId: 'title', title: 'HTTP 504', status: 'knowledge.pageActive', score: 0.1 },
+  ]);
+  assert.equal(ranked[0].pageId, 'title');
+});
+
+test('monitor text and repository changes compile as their own sources', async () => {
+  const monitor = normalizeExternalDocument({ kind: 'monitor', title: '连接池告警', text: '症状：超时', at: '2026-12-17T01:00:00.000Z' });
+  assert.equal(monitor.source, 'monitor');
+  assert.throws(() => normalizeExternalDocument({ kind: 'wiki', title: 'x', text: 'y' }), /kind/);
+  const repository = documentsFromRepositoryChanges('SD-9', {
+    pullRequests: [{ sourceObjectId: 'acme/app#4', summary: 'Fix 504' }],
+    commits: [],
+    deployments: [],
+  });
+  const corpus = await compileCorpus([monitor, ...repository]);
+  assert.equal(readWikiPage(corpus, `sources/${monitor.id}`).tags.includes('monitor'), true);
+  assert.equal(readWikiPage(corpus, 'concepts/symptom-超时').tags.includes('symptom'), true);
+  assert.equal(projectKnowledge(corpus).engine.bitbucket, 'repository');
+  assert.equal(readWikiPage(corpus, `sources/${repository[0].id}`).tags.includes('pull_request'), true);
+});
+
+test('vectorize keeps vector ids and search uses the external matches', async () => {
+  const upserts = [];
+  const removed = [];
+  const vectorIndex = {
+    model: 'cloudflare:@cf/baai/bge-m3',
+    async upsert(records) {
+      upserts.push(...records);
+    },
+    async remove(ids) {
+      removed.push(...ids);
+    },
+    async query() {
+      return [
+        { id: 'hidden', score: 0.99, metadata: { pageId: 'sources/missing', heading: '' } },
+        { id: 'hit', score: 0.8, metadata: { pageId: 'sources/PRB-7', heading: '' } },
+      ];
+    },
+  };
+  const embedder = {
+    kind: 'dense',
+    model: 'cloudflare:@cf/baai/bge-m3',
+    embed(text) {
+      return String(text).includes('504') ? [1, 0] : [0, 1];
+    },
+  };
+  const corpus = await compileCorpus([source, { id: 'PRB-8', source: 'problem', title: '登录失败', text: '密码重置后无法登录。', locator: 'PRB-8', evidence: [], hypotheses: [] }], {
+    embedder,
+    vectorIndex,
+  });
+  const page = readWikiPage(corpus, 'sources/PRB-7');
+  const droppedId = readWikiPage(corpus, 'sources/PRB-8').vectorId;
+  assert.equal(page.vector, undefined);
+  assert.equal(page.vectorKind, 'dense');
+  assert.equal(page.vectorId.length, 32);
+  assert.equal(upserts.some((item) => item.id === page.vectorId && item.values[0] === 1), true);
+  assert.equal(corpus.indexes.vectorStore, 'vectorize');
+  assert.equal(projectKnowledge(corpus).engine.vector, 'bge-m3-vectorize');
+
+  const written = upserts.length;
+  const again = await compileCorpus(
+    [source, { id: 'PRB-8', source: 'problem', title: '登录失败', text: '密码重置后无法登录。', locator: 'PRB-8', evidence: [], hypotheses: [] }],
+    { embedder, vectorIndex, previous: corpus },
+  );
+  assert.equal(upserts.length, written);
+  assert.equal(readWikiPage(again, 'sources/PRB-7').vector, undefined);
+
+  const hits = await hybridSearch(corpus, '504', { embedder, vectorIndex, limit: 5 });
+  assert.equal(hits.some((hit) => hit.pageId === 'sources/PRB-7'), true);
+  assert.equal(hits.some((hit) => hit.pageId === 'sources/missing'), false);
+
+  await compileCorpus([source], { embedder, vectorIndex, previous: corpus });
+  assert.equal(removed.includes(droppedId), true);
 });
 
 test('an empty corpus is not presented as a compiled wiki', async () => {

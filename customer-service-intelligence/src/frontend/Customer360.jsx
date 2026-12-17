@@ -118,6 +118,15 @@ export const Customer360 = ({ customerId }) => {
     return <Spinner size="large" label={text('customer.loading')} />;
   }
 
+  const blocked = data.source?.kind === 'unavailable' ? data.source.reason : null;
+  if (blocked) {
+    return (
+      <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+        <Text>{text(`workspace.blocked.${blocked}`)}</Text>
+      </SectionMessage>
+    );
+  }
+
   if (!data.found && data.reason === 'no_organization') {
     return (
       <SectionMessage appearance="information" title={text('customer.noOrganization')}>
@@ -148,32 +157,18 @@ export const Customer360 = ({ customerId }) => {
 
   if (!data.found) {
     return (
-      <SectionMessage
-        appearance="warning"
-        title={text('customer.notFound')}
-        actions={
-          <SectionMessageAction onClick={() => navigate('/customer-360/acme')}>
-            {text('common.viewRecord', { id: 'Acme Corporation' })}
-          </SectionMessageAction>
-        }
-      >
+      <SectionMessage appearance="warning" title={text('customer.notFound')}>
         <Text>{text('common.notFound', { id: data.customerId || customerId })}</Text>
       </SectionMessage>
     );
   }
 
   const customer = data.customer;
-  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
   const explain = (item) =>
     text(item.basis, item.count == null ? undefined : { count: item.count, confirmed: item.confirmed });
 
   return (
     <Stack space="space.300">
-      {sampleNotice ? (
-        <SectionMessage appearance="information" title={text('customer.sampleTitle')}>
-          <Text>{text(`customer.sample.${sampleNotice}`)}</Text>
-        </SectionMessage>
-      ) : null}
       <Inline spread="space-between" alignBlock="center">
         <Inline space="space.150" alignBlock="center">
           <Icon glyph="office-building" label="" size="medium" />

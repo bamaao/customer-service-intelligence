@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Customer Service Intelligence Forge app, UI Kit",
   "scripts": {
-    "test": "node --test src/access.test.js src/queue.test.js src/jiraClient.test.js src/ticketView.test.js src/investigationState.test.js src/problemSql.test.js src/customerReport.test.js src/objectStore.test.js src/retrievalIndex.test.js src/incidentView.test.js src/issueIntake.test.js src/embedder.test.js src/compiler.test.js src/wikiAgent.test.js src/wikiCorpus.test.js src/readModel.test.js src/preFlow.test.js src/bitbucketClient.test.js src/sourceFlow.test.js"
+    "test": "node --test src/access.test.js src/queue.test.js src/jiraClient.test.js src/ticketView.test.js src/investigationState.test.js src/problemSql.test.js src/customerReport.test.js src/objectStore.test.js src/retrievalIndex.test.js src/incidentView.test.js src/issueIntake.test.js src/embedder.test.js src/vectorize.test.js src/wikiIndex.test.js src/knowledgeFiles.test.js src/compiler.test.js src/wikiAgent.test.js src/wikiCorpus.test.js src/readModel.test.js src/preFlow.test.js src/bitbucketClient.test.js src/sourceFlow.test.js"
   },
   "dependencies": {
     "@forge/api": "8.6.1",

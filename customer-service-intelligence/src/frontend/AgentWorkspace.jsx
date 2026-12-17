@@ -105,7 +105,7 @@ export const AgentWorkspace = () => {
       if (result?.indexes) {
         setIndexes(result.indexes);
       }
-      if (result?.source?.kind === 'sample') {
+      if (result?.source?.kind === 'unavailable') {
         setNotice(result.reason || 'jsm_not_connected');
       } else {
         setNotice('');
@@ -132,8 +132,8 @@ export const AgentWorkspace = () => {
         <Text>{text('workspace.entry')}</Text>
       </Stack>
       {notice ? (
-        <SectionMessage appearance="information" title={text('workspace.sampleTitle')}>
-          <Text>{text(`workspace.sample.${notice}`)}</Text>
+        <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+          <Text>{text(`workspace.blocked.${notice}`)}</Text>
         </SectionMessage>
       ) : null}
       <Inline space="space.100" alignBlock="center" shouldWrap>

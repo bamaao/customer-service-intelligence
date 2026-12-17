@@ -10,7 +10,7 @@ async function forgeClient(client) {
 
 export function createForgeObjectStore(client, fetchImpl = globalThis.fetch) {
   return {
-    async put(key, body) {
+    async put(key, body, contentType = 'application/json') {
       const bytes = Buffer.from(body);
       const fos = await forgeClient(client);
       const signed = await fos.createUploadUrl({
@@ -25,7 +25,7 @@ export function createForgeObjectStore(client, fetchImpl = globalThis.fetch) {
       }
       const response = await fetchImpl(signed.url, {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': contentType },
         body: bytes,
       });
       if (!response.ok) {
@@ -47,6 +47,10 @@ export function createForgeObjectStore(client, fetchImpl = globalThis.fetch) {
       }
       return response.text();
     },
+    async delete(key) {
+      const fos = await forgeClient(client);
+      await fos.delete(key);
+    },
   };
 }
 
@@ -58,6 +62,9 @@ export function createMemoryObjectStore() {
     },
     async get(key) {
       return objects.has(key) ? objects.get(key) : undefined;
+    },
+    async delete(key) {
+      objects.delete(key);
     },
   };
 }

@@ -84,13 +84,11 @@ pub struct CommandSuccess {
 
 pub enum ReadResult {
     Found(Investigation),
-    NoInvestigation,
     Unknown,
 }
 
 pub enum CommandResult {
     Accepted(CommandSuccess),
-    NoInvestigation,
     Unknown,
 }
 
@@ -109,6 +107,12 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
+    pub fn empty() -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+        }
+    }
+
     pub fn seeded() -> Self {
         let investigation = sample_investigation();
         let mut records = HashMap::new();
@@ -140,12 +144,9 @@ impl InvestigationStore for MemoryStore {
 }
 
 pub fn read(store: &dyn InvestigationStore, problem_id: &str) -> ReadResult {
-    if !snapshot::problem(problem_id).found {
-        return ReadResult::Unknown;
-    }
     match store.load(problem_id) {
         Some(investigation) => ReadResult::Found(investigation),
-        None => ReadResult::NoInvestigation,
+        None => ReadResult::Unknown,
     }
 }
 
@@ -186,12 +187,9 @@ fn dispatch(
     problem_id: &str,
     update: &mut dyn FnMut(&mut Investigation) -> CommandSuccess,
 ) -> CommandResult {
-    if !snapshot::problem(problem_id).found {
-        return CommandResult::Unknown;
-    }
     match store.with_investigation(problem_id, update) {
         Some(success) => CommandResult::Accepted(success),
-        None => CommandResult::NoInvestigation,
+        None => CommandResult::Unknown,
     }
 }
 

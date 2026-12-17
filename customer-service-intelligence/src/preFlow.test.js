@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import { createMemoryProblemStore } from './investigationState.js';
 import { createReadHandlers } from './readModel.js';
-import * as sampleData from './sampleData.js';
 
 const installed = { id: 'install-1' };
 
@@ -14,7 +13,6 @@ test('one investigation walks from the ticket text to a knowledge draft', async 
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
     jira: {
       async search(jql) {

@@ -48,7 +48,7 @@ fn hypotheses_stay_unconfirmed(body: &serde_json::Value) {
 #[tokio::test]
 async fn investigation_lists_steps_evidence_hypotheses_and_tasks() {
     let (status, body) = send(
-        csi_service::app(),
+        csi_service::app_with(Arc::new(MemoryStore::seeded())),
         "GET",
         "/v1/problems/PRB-00128/investigation",
     )
@@ -86,7 +86,7 @@ async fn investigation_lists_steps_evidence_hypotheses_and_tasks() {
 
 #[tokio::test]
 async fn diagnostic_and_review_only_append_task_and_audit() {
-    let app = csi_service::app();
+    let app = csi_service::app_with(Arc::new(MemoryStore::seeded()));
 
     let (status, diagnosed) = send(app.clone(), "POST", "/v1/problems/PRB-00128/diagnostics").await;
     assert_eq!(status, StatusCode::OK);
@@ -170,26 +170,26 @@ async fn diagnostic_and_review_only_append_task_and_audit() {
 }
 
 #[tokio::test]
-async fn shell_problem_has_no_investigation_to_mutate() {
+async fn empty_store_does_not_treat_snapshot_ids_as_problems() {
     let app = csi_service::app();
 
     let (status, body) = send(app.clone(), "GET", "/v1/problems/PRB-00112/investigation").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["found"], true);
-    assert_eq!(body["reason"], "no_investigation");
+    assert_eq!(body["found"], false);
+    assert_eq!(body["reason"], "unknown_problem");
     assert!(body.get("investigation").is_none());
 
     let (status, diagnostic) =
         send(app.clone(), "POST", "/v1/problems/PRB-00112/diagnostics").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(diagnostic["accepted"], false);
-    assert_eq!(diagnostic["reason"], "no_investigation");
+    assert_eq!(diagnostic["reason"], "unknown_problem");
     assert!(diagnostic.get("investigation").is_none());
 
     let (status, review) = send(app, "POST", "/v1/problems/PRB-00112/reviews").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(review["accepted"], false);
-    assert_eq!(review["reason"], "no_investigation");
+    assert_eq!(review["reason"], "unknown_problem");
 }
 
 #[tokio::test]
@@ -239,13 +239,13 @@ async fn investigation_state_comes_from_the_store() {
     let empty = app_with(Arc::new(EmptyStore));
     let (status, body) = send(empty.clone(), "GET", "/v1/problems/PRB-00128/investigation").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["found"], true);
-    assert_eq!(body["reason"], "no_investigation");
+    assert_eq!(body["found"], false);
+    assert_eq!(body["reason"], "unknown_problem");
     assert!(body.get("investigation").is_none());
 
     let (status, diagnostic) = send(empty, "POST", "/v1/problems/PRB-00128/diagnostics").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(diagnostic["accepted"], false);
-    assert_eq!(diagnostic["reason"], "no_investigation");
+    assert_eq!(diagnostic["reason"], "unknown_problem");
     assert!(diagnostic.get("investigation").is_none());
 }

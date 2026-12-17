@@ -4,8 +4,6 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { invokeService } from '@forge/api';
-import * as sampleData from './sampleData.js';
 import { handler } from './index.js';
 import { createMemoryProblemStore, openProblem, proposeHypothesis, recordEvidence } from './investigationState.js';
 import { createMemoryObjectStore } from './objectStore.js';
@@ -19,165 +17,77 @@ function unavailable(name = 'INVALID_CONTAINER_SERVICE_ERR') {
   return error;
 }
 
-function handlersWith(invokeService) {
+function handlersWith() {
   return createReadHandlers({
-    invokeService,
-    sampleData,
     now: () => '2026-12-16T10:00:00.000Z',
   });
 }
 
-function labeledSampleWorkspace() {
+function emptyWorkspace(reason = 'jsm_not_connected') {
   return {
-    ...sampleData.getServiceWorkspace(),
-    source: { kind: 'sample', reason: 'jsm_not_connected' },
+    found: false,
+    reason,
+    metrics: [],
+    tickets: [],
+    insight: null,
+    source: { kind: 'unavailable', reason },
     audit: [
       {
         action: 'read_workspace',
         outcome: 'denied',
-        reason: 'jsm_not_connected',
+        reason,
         at: '2026-12-16T10:00:00.000Z',
       },
     ],
   };
 }
 
-test('container read is forwarded with the service key and returned unchanged', async () => {
-  const serviceWorkspace = {
-    metrics: [{ key: 'open', label: 'Open tickets', value: 1, tone: 'default' }],
-    tickets: [],
-    insight: { title: 'From container', summary: 'Live queue', suggestion: 'Review' },
-  };
-  let call;
-  const handlers = handlersWith(async (serviceKey, options) => {
-    call = { serviceKey, options };
-    return { ok: true, status: 200, json: async () => serviceWorkspace };
-  });
-
+test('an uninstalled site does not invent a queue', async () => {
+  const handlers = handlersWith();
   const workspace = await handlers.getServiceWorkspace();
-
-  assert.equal(call.serviceKey, SERVICE_KEY);
   assert.equal(SERVICE_KEY, 'csi');
-  assert.deepEqual(call.options, { method: 'GET', path: '/v1/workspace' });
-  assert.deepEqual(workspace.metrics, serviceWorkspace.metrics);
-  assert.deepEqual(workspace.tickets, serviceWorkspace.tickets);
-  assert.deepEqual(workspace.insight, serviceWorkspace.insight);
-  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'jsm_not_connected' });
+  assert.deepEqual(workspace, emptyWorkspace());
+  assert.equal(JSON.stringify(workspace).includes('JSM-1024'), false);
 });
 
-test('each resolver keeps its container path', async () => {
-  const calls = [];
-  const handlers = handlersWith(async (serviceKey, options) => {
-    calls.push({ serviceKey, path: options.path, method: options.method });
-    return { ok: true, status: 200, json: async () => ({ found: true, from: options.path }) };
-  });
-
-  await handlers.getServiceWorkspace();
-  await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1030' } });
-  await handlers.getProblemResolution({ payload: { problemId: 'PRB-00112' } });
-  await handlers.getCustomer360({ payload: { customerId: 'acme' } });
+test('uninstalled ticket, problem, and customer reads stay empty', async () => {
+  const handlers = handlersWith();
+  const ticket = await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } });
+  const problem = await handlers.getProblemResolution({ payload: { problemId: 'PRB-00128' } });
+  const missing = await handlers.getProblemResolution({ payload: { problemId: 'PRB-9999' } });
+  const customer = await handlers.getCustomer360({ payload: { customerId: 'missing' } });
   const knowledge = await handlers.getKnowledgeIntelligence();
 
-  assert.deepEqual(calls, [
-    { serviceKey: 'csi', path: '/v1/workspace', method: 'GET' },
-    { serviceKey: 'csi', path: '/v1/tickets/JSM-1030', method: 'GET' },
-    { serviceKey: 'csi', path: '/v1/problems/PRB-00112', method: 'GET' },
-    { serviceKey: 'csi', path: '/v1/customers/acme', method: 'GET' },
-  ]);
+  assert.equal(ticket.found, false);
+  assert.equal(ticket.ticket, undefined);
+  assert.deepEqual(ticket.source, { kind: 'unavailable', reason: 'jsm_not_connected' });
+  assert.equal(problem.found, false);
+  assert.equal(problem.problem, undefined);
+  assert.deepEqual(problem.source, { kind: 'unavailable', reason: 'jsm_not_connected' });
+  assert.deepEqual(missing.source, { kind: 'unavailable', reason: 'jsm_not_connected' });
+  assert.equal(customer.found, false);
+  assert.deepEqual(customer.customers, []);
   assert.equal(knowledge.compiled, false);
   assert.equal(JSON.stringify(knowledge).includes('2486'), false);
 });
 
-test('missing container returns the same sample read model', async () => {
-  const handlers = handlersWith(async () => {
-    throw unavailable();
-  });
-
-  assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
-  const sampleTicket = sampleData.getTicketIntelligence('JSM-1024');
-  assert.equal(sampleTicket.ticket.evidence.some((item) => item.title === 'Code change'), true);
-  assert.deepEqual(await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } }), {
-    ...sampleTicket,
-    ticket: {
-      ...sampleTicket.ticket,
-      evidence: sampleTicket.ticket.evidence.filter((item) => item.title !== 'Code change'),
-    },
-    source: { kind: 'sample', reason: 'jsm_not_connected' },
-    audit: [
-      {
-        action: 'read_ticket',
-        outcome: 'denied',
-        reason: 'jsm_not_connected',
-        at: '2026-12-16T10:00:00.000Z',
-      },
-    ],
-  });
-  assert.equal(
-    (await handlers.getTicketIntelligence({ payload: { ticketKey: 'JSM-1024' } })).ticket.conclusion
-      .status,
-    'Hypothesis under review',
-  );
-  assert.deepEqual(await handlers.getProblemResolution({ payload: { problemId: 'PRB-00128' } }), {
-    ...sampleData.getProblemResolution('PRB-00128'),
-    source: { kind: 'sample', reason: 'jsm_not_connected' },
-  });
-  assert.deepEqual(await handlers.getProblemResolution({ payload: { problemId: 'PRB-9999' } }), {
-    ...sampleData.getProblemResolution('PRB-9999'),
-    source: { kind: 'sample', reason: 'jsm_not_connected' },
-  });
-  assert.deepEqual(await handlers.getCustomer360({ payload: { customerId: 'missing' } }), {
-    ...sampleData.getCustomer360('missing'),
-    source: { kind: 'sample', reason: 'jsm_not_connected' },
-  });
-  assert.deepEqual(await handlers.getKnowledgeIntelligence(), sampleData.getKnowledgeIntelligence());
+test('a missing ticket key does not fall back to an example ticket', async () => {
+  const handlers = handlersWith();
+  const ticket = await handlers.getTicketIntelligence({});
+  assert.equal(ticket.found, false);
+  assert.equal(ticket.reason, 'ticket_key_required');
+  assert.equal(ticket.ticket, undefined);
 });
 
-test('forge api not ready also keeps the sample read model', async () => {
-  const handlers = handlersWith(async () => {
-    throw unavailable('API_NOT_READY_ERR');
-  });
-
-  assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
-});
-
-test('a container http error is not replaced by sample data', async () => {
-  const handlers = handlersWith(async () => ({
-    ok: false,
-    status: 503,
-    json: async () => ({ status: 'unavailable' }),
-  }));
-
-  await assert.rejects(handlers.getServiceWorkspace(), /503/);
-});
-
-test('unexpected container failures are not replaced by sample data', async () => {
-  const handlers = handlersWith(async () => {
-    throw new Error('connection reset');
-  });
-
-  await assert.rejects(handlers.getServiceWorkspace(), /connection reset/);
-  const knowledge = await handlers.getKnowledgeIntelligence();
-  assert.equal(knowledge.compiled, false);
-  assert.equal(JSON.stringify(knowledge).includes('2486'), false);
-});
-
-test('installed invokeService outside Forge keeps the sample read model', async () => {
-  const handlers = handlersWith(invokeService);
-  assert.deepEqual(await handlers.getServiceWorkspace(), labeledSampleWorkspace());
-});
-
-test('resolver entry returns the sample when the container is absent', async () => {
+test('resolver entry does not invent a problem when the site is not installed', async () => {
   const result = await handler({
     call: { functionKey: 'getProblemResolution', payload: { problemId: 'PRB-00128' } },
     context: {},
   });
 
-  assert.deepEqual(result, {
-    ...sampleData.getProblemResolution('PRB-00128'),
-    source: { kind: 'sample', reason: 'jsm_not_connected' },
-  });
-  assert.equal(result.problem.hypotheses[0].likelihood, 'More likely');
-  assert.equal(result.problem.hypotheses[0].status, undefined);
+  assert.equal(result.found, false);
+  assert.equal(result.problem, undefined);
+  assert.deepEqual(result.source, { kind: 'unavailable', reason: 'jsm_not_connected' });
 });
 
 test('pages call resolvers and do not request the container', async () => {
@@ -223,13 +133,9 @@ function countedQueue({ open = 0, high = 0, unassigned = 0, sla = 0, issues = []
   };
 }
 
-test('workspace without an installation stays sample and does not call jsm', async () => {
+test('workspace without an installation stays empty and does not call jsm', async () => {
   const jsm = counted(() => ({ metrics: [{ key: 'open', value: 3 }] }));
   const handlers = createReadHandlers({
-    invokeService: async () => {
-      throw unavailable();
-    },
-    sampleData,
     now: fixedNow,
     jsm,
   });
@@ -237,8 +143,9 @@ test('workspace without an installation stays sample and does not call jsm', asy
   const workspace = await handlers.getServiceWorkspace();
 
   assert.equal(jsm.calls(), 0);
-  assert.deepEqual(workspace.metrics, sampleData.getServiceWorkspace().metrics);
-  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'jsm_not_connected' });
+  assert.deepEqual(workspace.metrics, []);
+  assert.deepEqual(workspace.tickets, []);
+  assert.deepEqual(workspace.source, { kind: 'unavailable', reason: 'jsm_not_connected' });
   assert.deepEqual(workspace.audit, [
     {
       action: 'read_workspace',
@@ -255,7 +162,6 @@ test('an explicit queue revoke keeps the sample label', async () => {
     invokeService: async () => {
       throw unavailable();
     },
-    sampleData,
     now: fixedNow,
     jira,
   });
@@ -265,30 +171,20 @@ test('an explicit queue revoke keeps the sample label', async () => {
   });
 
   assert.equal(jira.calls(), 0);
-  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'permission_denied' });
+  assert.deepEqual(workspace.source, { kind: 'unavailable', reason: 'permission_denied' });
   assert.equal(workspace.audit[0].outcome, 'denied');
   assert.equal(workspace.audit[0].reason, 'permission_denied');
 });
 
-test('a container that claims a live queue is relabeled while unauthorized', async () => {
+test('an unauthorized workspace ignores invented queue figures', async () => {
   const handlers = createReadHandlers({
-    invokeService: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        metrics: [{ key: 'open', value: 9 }],
-        tickets: [],
-        source: { kind: 'jsm', reason: 'queue' },
-      }),
-    }),
-    sampleData,
     now: fixedNow,
   });
 
   const workspace = await handlers.getServiceWorkspace();
 
-  assert.equal(workspace.metrics[0].value, 9);
-  assert.deepEqual(workspace.source, { kind: 'sample', reason: 'jsm_not_connected' });
+  assert.deepEqual(workspace.metrics, []);
+  assert.deepEqual(workspace.source, { kind: 'unavailable', reason: 'jsm_not_connected' });
   assert.equal(workspace.audit[0].outcome, 'denied');
 });
 
@@ -298,7 +194,6 @@ test('an installation reads the jsm queue and records the allow', async () => {
     invokeService: async () => {
       throw new Error('container should not supply an authorized queue');
     },
-    sampleData,
     now: fixedNow,
     jira,
   });
@@ -322,12 +217,6 @@ test('an installation reads the jsm queue and records the allow', async () => {
 
 test('an authorized queue failure is not replaced by sample data', async () => {
   const handlers = createReadHandlers({
-    invokeService: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => sampleData.getServiceWorkspace(),
-    }),
-    sampleData,
     now: fixedNow,
     jira: {
       count: async () => {
@@ -368,7 +257,6 @@ test('an installation builds customer and report figures from the queue and stor
       containerCalls += 1;
       throw new Error('container is not the customer record');
     },
-    sampleData,
     problemStore,
     jira: {
       async count(jql) {
@@ -400,7 +288,6 @@ test('an installation builds customer and report figures from the queue and stor
 
 test('an organization field names the customer and a reporter is not turned into a company', async () => {
   const handlers = createReadHandlers({
-    sampleData,
     problemStore: createMemoryProblemStore(),
     jira: {
       async count() {
@@ -443,7 +330,6 @@ test('an installation reads the ticket, similar tickets, and confluence without 
     invokeService: async () => {
       throw new Error('container should not supply an installed ticket');
     },
-    sampleData,
     now: fixedNow,
     jira: {
       issue: async () => ({
@@ -485,12 +371,6 @@ test('an installation reads the ticket, similar tickets, and confluence without 
 
 test('a forbidden ticket is not replaced by the sample analysis', async () => {
   const handlers = createReadHandlers({
-    invokeService: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => sampleData.getTicketIntelligence('JSM-1024'),
-    }),
-    sampleData,
     now: fixedNow,
     jira: {
       issue: async () => {
@@ -517,7 +397,6 @@ test('an installed problem survives another read with its tickets and task depen
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
   });
   const context = { installation: installed };
@@ -547,7 +426,6 @@ test('a failed solution keeps the hypothesis unconfirmed and resumes the investi
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
   });
   const context = { installation: installed };
@@ -612,7 +490,6 @@ test('an approved bug link is written once and a draft stays unpublished', async
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
     actionWriter: {
       async linkBug() {
@@ -695,7 +572,6 @@ test('workspace search reads the stored problem and does not save another copy',
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
     objectStore,
   });
@@ -723,7 +599,7 @@ test('workspace search reads the stored problem and does not save another copy',
   assert.equal(found.indexes.find((item) => item.kind === 'graph').storage, 'object-store');
   assert.ok(found.byIndex.vector.some((hit) => hit.id === 'EV-1' && hit.via === 'vector'));
   assert.ok(found.byIndex.graph.some((hit) => hit.id === 'HYP-0001' && hit.status === 'Under Investigation'));
-  assert.equal(denied.source.kind, 'sample');
+  assert.equal(denied.source.kind, 'unavailable');
   assert.equal(denied.hits.length, 0);
   assert.equal(denied.indexes.find((item) => item.kind === 'vector').connected, false);
 });
@@ -734,7 +610,6 @@ test('opening a problem writes the vector and graph indexes', async () => {
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore: createMemoryProblemStore(),
     objectStore,
   });
@@ -799,7 +674,6 @@ test('incident intelligence reads stored indexes and does not confirm a hypothes
     invokeService: async () => {
       throw new Error('container is not the incident record');
     },
-    sampleData,
     problemStore,
     objectStore,
     jira: countedQueue({
@@ -825,8 +699,10 @@ test('incident intelligence reads stored indexes and does not confirm a hypothes
   assert.equal(JSON.stringify(live).includes('Confirmed'), false);
   assert.equal(kept.hypotheses[0].status, 'Under Investigation');
   assert.equal(puts, 2);
-  assert.equal(sample.source.kind, 'sample');
-  assert.equal(sample.indexes.find((item) => item.kind === 'vector').connected, false);
+  assert.equal(sample.source.kind, 'unavailable');
+  assert.deepEqual(sample.clusters, []);
+  assert.deepEqual(sample.indexes, []);
+  assert.equal(JSON.stringify(sample).includes('JSM-1024'), false);
   assert.equal(puts, 2);
 });
 
@@ -840,7 +716,6 @@ test('incident intelligence stays sample when the queue cannot be read', async (
     invokeService: async () => {
       throw new Error('container is not the incident record');
     },
-    sampleData,
     problemStore: createMemoryProblemStore(),
     objectStore,
     jira: {
@@ -875,7 +750,6 @@ test('an uninstalled site does not write a problem', async () => {
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore: {
       async read() {
         writes += 1;
@@ -893,18 +767,19 @@ test('an uninstalled site does not write a problem', async () => {
   assert.equal(writes, 0);
 });
 
-test('workspace page labels sample figures', async () => {
+test('workspace page explains a missing site instead of showing sample figures', async () => {
   const source = await readFile(path.join(root, 'frontend', 'ServiceWorkspace.jsx'), 'utf8');
-  assert.match(source, /source\?\.kind === 'sample'/);
-  assert.match(source, /workspace\.sampleTitle/);
+  assert.match(source, /source\?\.kind === 'unavailable'/);
+  assert.match(source, /workspace\.blockedTitle/);
+  assert.doesNotMatch(source, /JSM-1024/);
 });
 
-test('workspace sample notice is translated', async () => {
+test('workspace blocked notice is translated', async () => {
   for (const locale of ['en-US.json', 'zh-CN.json']) {
     const messages = JSON.parse(await readFile(path.join(root, '..', 'locales', locale), 'utf8'));
-    assert.equal(typeof messages.workspace.sampleTitle, 'string');
-    assert.equal(typeof messages.workspace.sample.jsm_not_connected, 'string');
-    assert.equal(typeof messages.workspace.sample.permission_denied, 'string');
+    assert.equal(typeof messages.workspace.blockedTitle, 'string');
+    assert.equal(typeof messages.workspace.blocked.jsm_not_connected, 'string');
+    assert.equal(typeof messages.workspace.blocked.permission_denied, 'string');
     assert.equal(typeof messages.workspace.connected, 'string');
     assert.equal(typeof messages.workspace.notConnected, 'string');
     assert.equal(typeof messages.incident.notRootCause, 'string');
@@ -936,9 +811,7 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /objectStore:/);
   assert.match(manifest, /storageClass: standard/);
   assert.match(manifest, /write:servicedesk-request/);
-  assert.match(manifest, /read:repository:bitbucket/);
-  assert.match(manifest, /read:pullrequest:bitbucket/);
-  assert.match(manifest, /read:pipeline:bitbucket/);
+  assert.doesNotMatch(manifest, /:(repository|pullrequest|pipeline):bitbucket/);
   assert.match(manifest, /bitbucket:\s+required: false/);
   assert.match(manifest, /avi:jira:created:issue/);
   assert.match(manifest, /index.onIssueCreated/);
@@ -951,7 +824,6 @@ test('a bug is not created when a similar bug already exists', async () => {
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
     jira: {
       async search() {
@@ -986,7 +858,6 @@ test('an approved bug creation is one write and stays unconfirmed evidence', asy
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     now: () => '2026-12-16T10:00:00.000Z',
     problemStore,
     jira: { async search() { return []; } },
@@ -1026,7 +897,6 @@ test('confirmation is stored only through the confirm action', async () => {
     invokeService: async () => {
       throw new Error('container is not the investigation record');
     },
-    sampleData,
     problemStore,
   });
   const context = { installation: installed };
@@ -1099,7 +969,6 @@ test('installed knowledge compiles stored problems instead of the container samp
       containerCalls += 1;
       return { ok: true, status: 200, json: async () => ({ metrics: [{ value: 2486 }] }) };
     },
-    sampleData,
     problemStore,
     objectStore,
     jira: {
@@ -1153,7 +1022,6 @@ test('a supplied model distills the installed synthesis and a citation-free repl
     recommendedActions: [],
   });
   const handlers = createReadHandlers({
-    sampleData,
     problemStore,
     jira: { confluence: async () => [] },
     model: {
@@ -1167,7 +1035,6 @@ test('a supplied model distills the installed synthesis and a citation-free repl
   assert.equal(cited.engine.synthesis, 'model');
 
   const refused = createReadHandlers({
-    sampleData,
     problemStore,
     jira: { confluence: async () => [] },
     model: { complete: () => '没有引用的整理。' },
@@ -1195,7 +1062,6 @@ test('search can route a cited answer and write-back stores that inference', asy
   });
   const objectStore = createMemoryObjectStore();
   const handlers = createReadHandlers({
-    sampleData,
     problemStore,
     objectStore,
     jira: { confluence: async () => [] },
@@ -1238,7 +1104,6 @@ test('manual compile reads confluence body and queue issues, and a later read ca
   const objectStore = createMemoryObjectStore();
   const visibleIssues = new Set(['SD-9']);
   const handlers = createReadHandlers({
-    sampleData,
     problemStore,
     objectStore,
     jira: {
@@ -1285,7 +1150,6 @@ test('an uploaded source is compiled, and the hourly run keeps the last confluen
   });
   const objectStore = createMemoryObjectStore();
   const handlers = createReadHandlers({
-    sampleData,
     problemStore,
     objectStore,
     now: () => '2026-12-17T01:00:00.000Z',
@@ -1333,7 +1197,6 @@ test('a gap search keeps hits pending until a person records one and does not co
   state = proposeHypothesis(state, { title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] });
   await problemStore.save(state);
   const handlers = createReadHandlers({
-    sampleData,
     problemStore,
     jira: {
       search: async (jql) => (String(jql).includes('Bug') ? [{ key: 'BUG-9', summary: 'Pool timeout' }] : []),
@@ -1371,7 +1234,6 @@ test('an agent run is resumed from storage and records a hit only after approval
   state = proposeHypothesis(state, { title: 'Pool exhaustion', supportingEvidenceIds: ['EV-0001'] });
   await problemStore.save(state);
   const handlers = createReadHandlers({
-    sampleData,
     problemStore,
     jira: {
       search: async (jql) => (String(jql).includes('Bug') ? [{ key: 'BUG-9', summary: 'Pool timeout' }] : [{ key: 'SD-3', summary: 'Payment timeout' }]),
@@ -1401,4 +1263,58 @@ test('an agent run is resumed from storage and records a hit only after approval
   assert.equal(stored.agentRuns[0].id, run.id);
   assert.equal(stored.gapHits.find((hit) => hit.id === pending[0].id).decision, 'accepted');
   assert.equal(stored.hypotheses[0].status, 'Proposed');
+});
+
+test('manual compile stores repository changes and a monitor note, and hides a shared concept when confluence is hidden', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: ['SD-9'],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-17T04:00:00.000Z',
+    jira: {
+      confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
+      confluencePage: async () => ({ id: '99', text: '服务：结算 见 SD-9' }),
+    },
+    bitbucket: {
+      async changes() {
+        return {
+          pullRequests: [{ sourceObjectId: 'acme/app#4', summary: 'Fix timeout' }],
+          commits: [],
+          deployments: [],
+        };
+      },
+    },
+  });
+  const context = { installation: installed };
+  const uploaded = await handlers.submitKnowledgeSource({
+    context,
+    payload: { kind: 'monitor', title: '连接池告警', text: '症状：超时' },
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  const hidden = await handlers.getKnowledgeIntelligence({
+    context: { installation: installed, access: { 'jsm.queue': true } },
+  });
+
+  assert.equal(uploaded.engine.bitbucket, 'repository');
+  assert.equal(stored.raw.some((item) => item.source === 'monitor'), true);
+  assert.equal(stored.pages.some((page) => page.pageId.startsWith('sources/bb-pull_request-')), true);
+  assert.equal(stored.pages.some((page) => page.pageId === 'concepts/service-结算'), true);
+  assert.equal(hidden.updates.some((item) => item.pageId === 'concepts/service-结算'), false);
+  assert.equal(hidden.updates.some((item) => item.pageId === 'syntheses/PRB-7'), true);
 });

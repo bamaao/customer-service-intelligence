@@ -65,7 +65,19 @@ export const ManagementReport = () => {
     return <Spinner size="large" label={text('report.loading')} />;
   }
 
-  const sampleNotice = data.source?.kind === 'sample' ? data.source.reason : null;
+  if (data.source?.kind === 'unavailable') {
+    return (
+      <Stack space="space.300">
+        <Heading size="medium" as="h1">
+          {text('nav.analytics')}
+        </Heading>
+        <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+          <Text>{text(`workspace.blocked.${data.source.reason}`)}</Text>
+        </SectionMessage>
+      </Stack>
+    );
+  }
+
   const explain = (item) =>
     text(
       item.basis,
@@ -77,11 +89,6 @@ export const ManagementReport = () => {
       <Heading size="medium" as="h1">
         {text('nav.analytics')}
       </Heading>
-      {sampleNotice ? (
-        <SectionMessage appearance="information" title={text('report.sampleTitle')}>
-          <Text>{text(`report.sample.${sampleNotice}`)}</Text>
-        </SectionMessage>
-      ) : null}
       <Stack space="space.100">
         {data.metrics.map((metric) => (
           <Box key={metric.key} xcss={metricColumnStyles}>
