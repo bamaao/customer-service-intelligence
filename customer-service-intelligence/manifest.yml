@@ -35,6 +35,9 @@ modules:
     - key: sql-migration
       function: sqlMigration
       interval: hour
+    - key: knowledge-compile
+      function: knowledgeCompile
+      interval: hour
   trigger:
     - key: issue-created
       function: issueCreated
@@ -47,6 +50,8 @@ modules:
       handler: migration.runMigration
     - key: issueCreated
       handler: index.onIssueCreated
+    - key: knowledgeCompile
+      handler: index.onKnowledgeSchedule
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -65,7 +70,17 @@ permissions:
     - read:jira-work
     - write:jira-work
     - search:confluence
+    - read:confluence-content.all
     - write:confluence-content
+    - write:servicedesk-request
+    - read:repository:bitbucket
+    - read:pullrequest:bitbucket
+    - read:pipeline:bitbucket
+  external:
+    fetch:
+      backend:
+        - address: api.cloudflare.com
+        - address: generativelanguage.googleapis.com
 app:
   runtime:
     name: nodejs24.x
@@ -74,6 +89,8 @@ app:
     jira:
       required: true
     confluence:
+      required: false
+    bitbucket:
       required: false
 services:
   - key: csi

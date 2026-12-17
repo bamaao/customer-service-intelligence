@@ -8,7 +8,10 @@
   "field": {
     "project": "项目",
     "status": "状态",
-    "issueType": "问题类型"
+    "issueType": "问题类型",
+    "organization": "客户组织",
+    "product": "产品",
+    "component": "组件"
   },
   "common": {
     "loading": "正在加载",
@@ -107,6 +110,8 @@
       "bug": "Bug",
       "incident": "事件",
       "pull_request": "拉取请求",
+      "commit": "提交",
+      "deployment": "部署",
       "knowledge": "知识页面"
     },
     "sourceObject": "来源编号",
@@ -136,6 +141,7 @@
     "requestPublication": "申请发布",
     "requestAction": "申请动作",
     "actionSummary": "这个动作做什么",
+    "customerReplyNote": "批准后发表一条公开回复。服务台在“公开评论已添加”开启、且客户没有关闭该请求通知时通知客户。应用不记录邮件是否送达。",
     "actionRequired": "动作需要目标和说明。",
     "actionType": {
       "jsm_note": "JSM 备注",
@@ -157,6 +163,11 @@
     },
     "duplicateBug": "已有相似 Bug：{keys}。请关联它，而不是再创建一个。",
     "bugSummaryRequired": "Bug 说明里没有足够的词来查重，因此没有创建。",
+    "understanding": "从工单记下的观察",
+    "context": "已读取的上下文",
+    "supplyField": "记下这个字段",
+    "suppliedByPerson": "由人补充，不是从工单原文读到的",
+    "readFromField": "来自工单字段",
     "gaps": "证据缺口",
     "searchGap": "按这个缺口检索",
     "recordHit": "记下这条命中",
@@ -193,6 +204,22 @@
       "humanConfirmation": {
         "open": "验证已通过。需要有人确认根因。",
         "filled": "已有人确认这个假设。问题仍未关闭。"
+      },
+      "version": {
+        "open": "工单原文里没有版本。需要有人补充，系统不会自行假设。",
+        "filled": "版本已经记下。"
+      },
+      "environment": {
+        "open": "工单原文里没有环境。需要有人补充，系统不会自行假设。",
+        "filled": "环境已经记下。"
+      },
+      "checkChange": {
+        "open": "还没有代码变更。检索只查看当前用户最近能访问的仓库，没有结果时不会编造拉取请求或提交。",
+        "filled": "已经记录拉取请求或提交。这不是根因。"
+      },
+      "checkDeployment": {
+        "open": "还没有部署记录。只保留能对上工单号或已匹配提交的部署。",
+        "filled": "已经记录部署。这不是根因。"
       }
     },
     "confirmer": "确认人",
@@ -308,12 +335,24 @@
     "metricRaw": "原文",
     "metricPages": "Wiki 页面",
     "metricLinks": "双向链接",
+    "metricClaims": "主张",
     "compiled": "已按原文编译",
     "notCompiled": "尚未编译",
-    "indexLive": "这次编译使用 BM25、TF-IDF 和链接图。没有神经网络嵌入。",
-    "notCompiledBody": "没有可编译的调查记录。这一页不显示样例条目。",
+    "indexLive": "检索使用 BM25、TF-IDF 和链接图。稠密向量要等嵌入模型接入，当前没有。",
+    "indexLiveDense": "检索使用 BM25、TF-IDF、链接图和稠密向量。",
+    "notCompiledBody": "打开这一页不会编译。用编译按钮立即处理，或等待每小时的定时编译。定时编译只处理已保存的调查、上传文档和已记录的拉取请求。",
+    "noCorpusBody": "这次没有可编译的调查、上传文档或已记录的拉取请求。",
+    "compiledAt": "最近一次编译：{at}，触发方式：{trigger}。",
+    "compile": "立即编译",
+    "uploadTitle": "提交源文档",
+    "uploadName": "标题",
+    "uploadBody": "正文",
+    "uploadSubmit": "保存并编译",
+    "uploadFile": "上传文本文件",
+    "uploadFileDescription": "只接受 .txt、.md、.csv、.log。文件内容会作为原文保存。",
     "stepRaw": "原文",
     "stepCompile": "编译页面",
+    "stepClaims": "主张",
     "stepLinks": "链接",
     "stepIndex": "检索索引",
     "stepCount": "{count}",
@@ -321,13 +360,46 @@
     "stepIndexDense": "BM25、稠密向量和链接图",
     "stepNotRun": "没有运行",
     "pageActive": "已编译",
+    "pageStale": "来源已不在这次拉取里",
+    "claimRecorded": "已记录，不是已验证事实",
+    "claimConfirmed": "已确认假设",
+    "claimUnconfirmed": "未经确认的假设",
     "searchTitle": "在已编译页面里搜索",
     "query": "搜索词",
     "search": "搜索",
+    "trigger": {
+      "manual": "手动",
+      "schedule": "每小时定时"
+    },
+    "bitbucket": {
+      "recorded_evidence": "代码变更只收录调查里已经记下的拉取请求，没有读取 Bitbucket。",
+      "not_connected": "没有已记录的拉取请求，也没有连接 Bitbucket。"
+    },
+    "vector": {
+      "dense": "这次编译写入了稠密向量。",
+      "bge-m3": "稠密向量来自 Cloudflare 的 bge-m3。页面和查询使用同一个模型。",
+      "gemini-embedding-2": "稠密向量来自 gemini-embedding-2。免费档会把这些文本用于改进 Google 产品，工单和 Confluence 正文应使用付费档。",
+      "not_configured": "没有配置嵌入模型，检索不含稠密向量。"
+    },
+    "compiler": {
+      "llama": "写时编译、查询路由和 Lint 使用 Cloudflare 的 Llama 3.3 70B。没有密钥时这三步不发请求。",
+      "model": "写时编译、查询路由和 Lint 使用已配置的对话模型。",
+      "not_configured": "没有配置对话模型。Ingest、Query 和 Lint 保持规则，不调用 LLM。"
+    },
+    "lint": "Lint：断链 {broken}，孤立页 {orphans}，失效原文 {dangling}，语义发现 {findings}。语义发现不会自动改词条，也不会确认假设。",
+    "finding": {
+      "stale": "过期",
+      "conflict": "冲突",
+      "overlap": "重叠"
+    },
+    "answerUnconfirmed": "这是模型根据本次检索写出的回答，不是已验证事实。",
+    "writeBack": "写入综合页",
+    "writeBackAccepted": "已写入综合页，并标明不是已验证事实。",
     "reason": {
       "jsm_not_connected": "应用还没有安装，没有可搜索的编译结果。",
       "permission_denied": "这个账号不能读取队列，没有编译知识。",
-      "no_corpus": "没有可编译的调查记录。"
+      "no_corpus": "没有可编译的调查记录。",
+      "not_compiled": "还没有编译。打开页面不会自动编译。"
     }
   },
   "workspace": {
@@ -559,5 +631,15 @@
   "The action failed and was not left as done.": "动作失败，没有被当成已完成。",
   "Approved the customer reply. No customer notification was sent.": "已批准客户回复。没有向客户发送通知。",
   "Moved knowledge to pending review. It is not published.": "知识已进入待审核，尚未发布。",
-  "Reopened a failed action for approval.": "失败的动作已重新打开，等待批准。"
+  "Reopened a failed action for approval.": "失败的动作已重新打开，等待批准。",
+  "Observations were recorded from the ticket text. A person still needs to supply a missing field.": "已从工单原文记下观察。仍有字段需要有人补充。",
+  "Observations were recorded from the ticket text. They are not a conclusion.": "已从工单原文记下观察。这些观察不是结论。",
+  "Evidence is recorded and is not a root cause.": "已记录证据。证据不是根因。",
+  "Relationships are correlations or references, not causes.": "这些关系是相关或引用，不是因果。",
+  "Record ticket observations": "记录工单观察",
+  "Supply a missing field": "补充缺失字段",
+  "Recorded observations from the ticket. They are not a conclusion.": "已记录工单观察。这些观察不是结论。",
+  "A person supplied a missing field. It was not read from the ticket text.": "已由人补充缺失字段。它不是从工单原文读到的。",
+  "A person confirmed the hypothesis. The problem stays open.": "已由人确认这个假设。问题仍未关闭。",
+  "Posted a public reply. Jira Service Management notifies the customer when public-comment notification is on.": "已发表公开回复。服务台在“公开评论已添加”开启时通知客户。"
 }

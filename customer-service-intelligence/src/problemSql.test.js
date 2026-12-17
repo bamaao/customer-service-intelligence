@@ -242,6 +242,73 @@ test('an agent run reloads from sql with its pending approval', async () => {
   assert.equal(loaded.gapHits[0].decision, 'pending');
 });
 
+test('observations and a confirmation draft reload from sql', async () => {
+  const tables = { observations: [], knowledge: [] };
+  const sql = {
+    prepare(query) {
+      return {
+        bindParams(...params) {
+          return {
+            execute: async () => {
+              if (query.startsWith('INSERT INTO problem_observations')) {
+                tables.observations.push({
+                  observation_id: params[1],
+                  section: params[2],
+                  label: params[3],
+                  value: params[4],
+                  basis: params[5],
+                });
+              }
+              if (query.startsWith('INSERT INTO knowledge_records')) {
+                tables.knowledge.push({
+                  knowledge_id: params[1],
+                  title: params[2],
+                  status: params[3],
+                  source_action_id: params[4],
+                  source_hypothesis_id: params[5],
+                  body: params[6],
+                });
+              }
+              if (query.includes('FROM problems WHERE')) {
+                return { rows: [{ problem_id: 'PRB-7', summary: 'API timeout', status: 'Investigation' }] };
+              }
+              if (query.includes('FROM problem_observations')) return { rows: tables.observations };
+              if (query.includes('FROM knowledge_records')) return { rows: tables.knowledge };
+              return { rows: [] };
+            },
+          };
+        },
+      };
+    },
+  };
+  const store = createSqlProblemStore(sql, async () => {});
+  let state = openProblem(null, {
+    problemId: 'PRB-7',
+    summary: 'API timeout',
+    description: 'HTTP 504',
+    context: [{ label: 'field.organization', value: 'Acme' }],
+  });
+  state = {
+    ...state,
+    knowledge: [
+      {
+        id: 'KNW-0001',
+        title: 'Pool exhaustion',
+        status: 'Pending compilation',
+        sourceHypothesisId: 'HYP-0001',
+        body: 'Confirmed by Ada. Basis: rate dropped. Evidence: EV-0001 BUG-1.',
+      },
+    ],
+  };
+  await store.save(state);
+  const loaded = await store.read('PRB-7');
+  assert.equal(loaded.understanding.find((item) => item.label === 'ticket.error').value, '504');
+  assert.equal(loaded.context[0].value, 'Acme');
+  assert.equal(loaded.knowledge[0].sourceHypothesisId, 'HYP-0001');
+  assert.equal(loaded.knowledge[0].sourceActionId, undefined);
+  assert.match(loaded.knowledge[0].body, /EV-0001 BUG-1/);
+});
+
 test('a missing problem reads as empty', async () => {
   const sql = scriptedSql([{ rows: [] }]);
   const loaded = await createSqlProblemStore(sql, async () => {}).read('PRB-missing');

@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   DynamicTable,
+  FilePicker,
   Heading,
   Inline,
   List,
@@ -15,6 +16,7 @@ import {
   Spinner,
   Stack,
   Text,
+  TextArea,
   Textfield,
   xcss,
 } from '@forge/react';
@@ -34,6 +36,12 @@ const metricColumnStyles = xcss({
 });
 
 const formatCount = (value) => Number(value).toLocaleString('en-US');
+
+const COMPILER_TEXT = {
+  'llama-3.3-70b': 'knowledge.compiler.llama',
+  not_configured: 'knowledge.compiler.not_configured',
+  model: 'knowledge.compiler.model',
+};
 
 const shownReason = (text, reason) => {
   const key = `knowledge.reason.${reason}`;
@@ -102,7 +110,12 @@ export const KnowledgeIntelligence = () => {
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState([]);
+  const [answer, setAnswer] = useState(null);
   const [searchNote, setSearchNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadBody, setUploadBody] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -147,17 +160,41 @@ export const KnowledgeIntelligence = () => {
     return <Spinner size="large" label={text('knowledge.loading')} />;
   }
 
+  const run = (work) => {
+    setBusy(true);
+    setActionError('');
+    work()
+      .then((result) => {
+        setData(result);
+      })
+      .catch((caught) => {
+        setActionError(caught instanceof Error ? caught.message : text('knowledge.couldNotLoad'));
+      })
+      .finally(() => setBusy(false));
+  };
+
   const search = () => {
     invoke('searchWiki', { query })
       .then((result) => {
         setHits(result?.hits || []);
+        setAnswer(result?.answer || null);
         setSearchNote(result?.compiled ? '' : result?.source?.reason || 'no_corpus');
       })
       .catch((caught) => {
         setHits([]);
+        setAnswer(null);
         setSearchNote(caught instanceof Error ? caught.message : text('knowledge.couldNotLoad'));
       });
   };
+
+  const bodyKey =
+    !data.compiled && data.source?.reason === 'no_corpus'
+      ? 'knowledge.noCorpusBody'
+      : data.compiled
+        ? data.engine?.denseEmbedder
+          ? 'knowledge.indexLiveDense'
+          : 'knowledge.indexLive'
+        : 'knowledge.notCompiledBody';
 
   return (
     <Stack space="space.300">
@@ -169,7 +206,79 @@ export const KnowledgeIntelligence = () => {
           {text(data.compiled ? 'knowledge.compiled' : 'knowledge.notCompiled')}
         </Lozenge>
       </Inline>
-      <Text>{text(data.compiled ? 'knowledge.indexLive' : 'knowledge.notCompiledBody')}</Text>
+      <Text>{text(bodyKey)}</Text>
+      {data.compiledAt ? (
+        <Text>{text('knowledge.compiledAt', { at: data.compiledAt, trigger: text(`knowledge.trigger.${data.trigger}`) })}</Text>
+      ) : null}
+      {data.engine?.bitbucket ? <Text>{text(`knowledge.bitbucket.${data.engine.bitbucket}`)}</Text> : null}
+      {data.engine?.vector ? <Text>{text(`knowledge.vector.${data.engine.vector}`)}</Text> : null}
+      {data.engine?.compiler ? <Text>{text(COMPILER_TEXT[data.engine.compiler] || 'knowledge.compiler.model')}</Text> : null}
+      {data.compiled && data.engine?.lint ? (
+        <Text>
+          {text('knowledge.lint', {
+            broken: data.engine.lint.broken ?? 0,
+            orphans: data.engine.lint.orphans ?? 0,
+            dangling: data.engine.lint.dangling ?? 0,
+            findings: data.engine.lint.findings?.length ?? 0,
+          })}
+        </Text>
+      ) : null}
+      {data.engine?.lint?.findings?.length ? (
+        <List type="unordered">
+          {data.engine.lint.findings.map((finding) => (
+            <ListItem key={`${finding.kind}:${(finding.pageIds || []).join(',')}`}>
+              <Text>{`${text(`knowledge.finding.${finding.kind}`)} ${finding.note}`}</Text>
+            </ListItem>
+          ))}
+        </List>
+      ) : null}
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Button appearance="primary" disabled={busy} onClick={() => run(() => invoke('compileKnowledge'))}>
+          {text('knowledge.compile')}
+        </Button>
+      </Inline>
+      {actionError ? <Text>{actionError}</Text> : null}
+      <Stack space="space.100">
+        <Heading size="small" as="h2">
+          {text('knowledge.uploadTitle')}
+        </Heading>
+        <FilePicker
+          label={text('knowledge.uploadFile')}
+          description={text('knowledge.uploadFileDescription')}
+          onChange={(files) => {
+            const file = (files || []).find((item) => item?.data && item?.name);
+            if (!file) {
+              return undefined;
+            }
+            return run(() => invoke('submitKnowledgeSource', { file }));
+          }}
+        />
+        <Textfield
+          value={uploadTitle}
+          placeholder={text('knowledge.uploadName')}
+          onChange={(event) => setUploadTitle(typeof event === 'string' ? event : event.target.value)}
+        />
+        <TextArea
+          name="knowledge-upload"
+          label={text('knowledge.uploadBody')}
+          value={uploadBody}
+          onChange={(event) => setUploadBody(typeof event === 'string' ? event : event.target.value)}
+        />
+        <Button
+          disabled={busy}
+          onClick={() =>
+            run(() =>
+              invoke('submitKnowledgeSource', { title: uploadTitle, text: uploadBody }).then((result) => {
+                setUploadTitle('');
+                setUploadBody('');
+                return result;
+              }),
+            )
+          }
+        >
+          {text('knowledge.uploadSubmit')}
+        </Button>
+      </Stack>
 
       <Inline shouldWrap space="space.200" alignBlock="start">
         {data.metrics.map((metric) => (
@@ -228,6 +337,21 @@ export const KnowledgeIntelligence = () => {
           </Button>
         </Inline>
         {searchNote ? <Text>{shownReason(text, searchNote)}</Text> : null}
+        {answer?.text ? (
+          <Stack space="space.100">
+            <Text>{text('knowledge.answerUnconfirmed')}</Text>
+            <Text>{answer.text}</Text>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                run(() => invoke('writeBackKnowledge', { text: answer.text }))
+              }
+            >
+              {text('knowledge.writeBack')}
+            </Button>
+          </Stack>
+        ) : null}
+        {data.writeBackAccepted ? <Text>{text('knowledge.writeBackAccepted')}</Text> : null}
         {hits.length ? (
           <List type="unordered">
             {hits.map((hit) => (

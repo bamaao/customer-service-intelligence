@@ -57,16 +57,29 @@ function organizationFrom(value) {
   };
 }
 
+export function stripHtml(value) {
+  return String(value ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function normalizePages(body) {
   return (body?.results ?? [])
     .map((item) => {
       const title = item.content?.title || item.title || '';
       const id = item.content?.id ? String(item.content.id) : '';
       const url = typeof item.url === 'string' ? item.url : '';
+      const excerpt = stripHtml(item.excerpt || '');
       return {
         title,
         ...(id ? { id } : {}),
         ...(url ? { url } : {}),
+        ...(excerpt ? { excerpt } : {}),
       };
     })
     .filter((item) => item.title);
@@ -103,6 +116,14 @@ export function createJiraClient({
       const body = await readJson(response);
       return body ? normalizeIssue(body) : null;
     },
+    async issueDocuments(jql, maxResults) {
+      const response = await requestJira(
+        urlRoute`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&fields=summary,description,issuetype,project`,
+        { headers: { Accept: 'application/json' } },
+      );
+      const body = await readJson(response);
+      return (body?.issues ?? []).map(normalizeIssue);
+    },
     async confluence(cql, limit) {
       const response = await requestConfluence(
         urlRoute`/wiki/rest/api/search?cql=${cql}&limit=${limit}`,
@@ -110,6 +131,23 @@ export function createJiraClient({
       );
       const body = await readJson(response);
       return normalizePages(body);
+    },
+    async confluencePage(id) {
+      const response = await requestConfluence(
+        urlRoute`/wiki/rest/api/content/${id}?expand=body.storage`,
+        { headers: { Accept: 'application/json' } },
+      );
+      const body = await readJson(response);
+      if (!body) {
+        return null;
+      }
+      const webui = body?._links?.webui;
+      return {
+        id: String(body.id ?? id),
+        title: body.title ?? '',
+        text: stripHtml(body.body?.storage?.value),
+        ...(typeof webui === 'string' && webui ? { url: webui } : {}),
+      };
     },
     async linkIssues(outwardKey, inwardKey) {
       const response = await requestJira(urlRoute`/rest/api/3/issueLink`, {
@@ -125,6 +163,15 @@ export function createJiraClient({
         throw productError(response);
       }
       return { id: `${outwardKey}|${inwardKey}` };
+    },
+    async addPublicComment(issueKey, text) {
+      const response = await requestJira(urlRoute`/rest/servicedeskapi/request/${issueKey}/comment`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: text, public: true }),
+      });
+      const body = await readJson(response);
+      return { id: String(body?.id ?? '') };
     },
     async addComment(issueKey, text) {
       const response = await requestJira(urlRoute`/rest/api/3/issue/${issueKey}/comment`, {
@@ -201,6 +248,7 @@ export function createActionWriter(jira) {
   return {
     linkBug: ({ outwardKey, inwardKey }) => jira.linkIssues(outwardKey, inwardKey),
     addNote: ({ issueKey, body }) => jira.addComment(issueKey, body),
+    replyCustomer: ({ issueKey, body }) => jira.addPublicComment(issueKey, body),
     changeStatus: ({ issueKey, status }) => jira.transition(issueKey, status),
     createDraft: (draft) => jira.createDraft(draft),
     createBug: ({ projectKey, summary }) => jira.createIssue({ projectKey, summary }),

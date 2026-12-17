@@ -1,3 +1,5 @@
+import { observeTicket } from './queue.js';
+
 const STEPS = [
   'Problem Understanding',
   'Evidence Collection',
@@ -10,18 +12,57 @@ const STEPS = [
 const EVIDENCE_SOURCES = {
   incident: { evidenceType: 'incident', sourceSystem: 'incident' },
   bug: { evidenceType: 'bug', sourceSystem: 'jira' },
-  pull_request: { evidenceType: 'pull_request', sourceSystem: 'pull_request' },
+  pull_request: { evidenceType: 'pull_request', sourceSystem: 'bitbucket' },
+  commit: { evidenceType: 'commit', sourceSystem: 'bitbucket' },
+  deployment: { evidenceType: 'deployment', sourceSystem: 'bitbucket' },
   knowledge: { evidenceType: 'knowledge', sourceSystem: 'confluence' },
 };
 
 const RELATIONSHIPS = new Set(['reported_as', 'correlation', 'references']);
+const CONTEXT_LABELS = new Set([
+  'field.organization',
+  'field.product',
+  'field.component',
+  'field.project',
+  'field.status',
+  'field.issueType',
+]);
+const SUPPLEMENT_LABELS = new Set(['ticket.version', 'ticket.environment']);
 
-export function openProblem(existing, { problemId, summary = '', ticketKey } = {}) {
+export function openProblem(existing, { problemId, summary = '', ticketKey, description = '', context = [] } = {}) {
   const state = existing ? copy(existing) : blank(problemId, summary);
-  if (ticketKey) {
-    return linkTicket(state, ticketKey);
+  if (summary && !state.summary) {
+    state.summary = summary;
   }
-  return syncGaps(state);
+  const linked = ticketKey ? linkTicket(state, ticketKey) : syncGaps(state);
+  return attachIntake(linked, {
+    summary: summary || linked.summary,
+    description,
+    context,
+  });
+}
+
+export function supplyField(state, { label, value } = {}) {
+  if (!SUPPLEMENT_LABELS.has(label)) {
+    throw new Error('only a missing version or environment can be supplied');
+  }
+  const text = requiredText(value, 'supplied field');
+  if ((state.understanding || []).some((item) => item.label === label)) {
+    return syncGaps(copy(state));
+  }
+  return note(
+    state,
+    'supplement',
+    'Supply a missing field',
+    'field_supplied',
+    'A person supplied a missing field. It was not read from the ticket text.',
+    (next) => {
+      next.understanding = [
+        ...(next.understanding || []),
+        { label, value: text, basis: 'problem.suppliedByPerson' },
+      ];
+    },
+  );
 }
 
 export function linkTicket(state, ticketKey) {
@@ -55,10 +96,10 @@ export function submitReview(state) {
 
 export function stageGapHits(state, { gapId, hits = [] } = {}) {
   const gap = (state.gaps || []).find((item) => item.id === gapId);
-  if (!gap || gap.status !== 'Open' || gap.kind === 'human_confirmation') {
+  if (!gap || gap.status !== 'Open' || gap.kind === 'human_confirmation' || gap.kind === 'request_information') {
     throw new Error('open gap was not found');
   }
-  const allowed = gap.kind === 'link_ticket' ? new Set(['ticket']) : new Set(['incident', 'bug', 'knowledge']);
+  const allowed = hitTypes(gap.kind);
   return note(
     state,
     'gap_search',
@@ -146,7 +187,7 @@ export function startAgentRun(state, { hitsByGap = {} } = {}) {
   if ((state.agentRuns || []).some((run) => run.status === 'awaiting_approval')) {
     return syncGaps(copy(state));
   }
-  const gaps = (state.gaps || []).filter((gap) => gap.status === 'Open' && gap.kind !== 'human_confirmation');
+  const gaps = (state.gaps || []).filter((gap) => searchableGap(gap));
   let cursor = state;
   const steps = [];
   for (const gap of gaps) {
@@ -206,7 +247,7 @@ export function recordEvidence(state, {
 } = {}) {
   const source = EVIDENCE_SOURCES[evidenceType];
   if (!source) {
-    throw new Error('evidence source must be an incident, bug, pull request, or knowledge page');
+    throw new Error('evidence source must be an incident, bug, pull request, commit, deployment, or knowledge page');
   }
   const objectId = requiredText(sourceObjectId, 'source object id');
   const text = requiredText(summary, 'evidence summary');
@@ -265,6 +306,21 @@ export function confirmHypothesis(state, { hypothesisId, confirmer, basis } = {}
       item.confirmer = name;
       item.confirmationBasis = reason;
       next.status = 'Investigation';
+      if (!next.knowledge.some((entry) => entry.sourceHypothesisId === hypothesisId)) {
+        const cited = (item.supportingEvidenceIds || [])
+          .map((id) => {
+            const evidence = next.evidence.find((entry) => entry.id === id);
+            return evidence ? `${id} ${evidence.sourceObjectId}` : id;
+          })
+          .join(', ');
+        next.knowledge.push({
+          id: sequenceId('KNW', next.knowledge.length + 1),
+          title: item.title,
+          status: 'Pending compilation',
+          sourceHypothesisId: hypothesisId,
+          body: `Confirmed by ${name}. Basis: ${reason}. Evidence: ${cited || 'none'}.`,
+        });
+      }
     },
   );
 }
@@ -477,12 +533,15 @@ export function decideAction(state, { actionId, decision } = {}) {
 }
 
 export function finishAction(state, { actionId, ok, resultRef } = {}) {
+  const current = (state.actions || []).find((item) => item.id === actionId);
   const summary =
-    resultRef === 'held'
-      ? 'Approved the customer reply. No customer notification was sent.'
-      : ok
-        ? 'Executed the action once.'
-        : 'The action failed and was not left as done.';
+    ok && current?.actionType === 'customer_reply'
+      ? 'Posted a public reply. Jira Service Management notifies the customer when public-comment notification is on.'
+      : resultRef === 'held'
+        ? 'Approved the customer reply. No customer notification was sent.'
+        : ok
+          ? 'Executed the action once.'
+          : 'The action failed and was not left as done.';
   return note(state, 'action_result', 'Record action result', ok ? 'action_executed' : 'action_failed', summary, (next) => {
     const action = next.actions.find((item) => item.id === actionId);
     action.status = ok ? 'Executed' : 'Failed';
@@ -579,6 +638,8 @@ export function toResolution(state) {
       gapHits: current.gapHits || [],
       agentRuns: current.agentRuns || [],
       relationships: current.relationships,
+      understanding: current.understanding || [],
+      context: current.context || [],
     },
   };
 }
@@ -606,6 +667,8 @@ function blank(problemId, summary) {
     gapHits: [],
     agentRuns: [],
     relationships: [],
+    understanding: [],
+    context: [],
   };
 }
 
@@ -691,6 +754,8 @@ function copy(state) {
       steps: (run.steps || []).map((step) => ({ ...step, hitIds: [...(step.hitIds || [])] })),
     })),
     relationships: (state.relationships || []).map((item) => ({ ...item })),
+    understanding: (state.understanding || []).map((item) => ({ ...item })),
+    context: (state.context || []).map((item) => ({ ...item })),
   };
 }
 
@@ -752,16 +817,132 @@ function syncGaps(state) {
       gaps.push(gap(`GAP-confirm-${hypothesis.id}`, 'human_confirmation', false, 'humanConfirmation', hypothesis.id));
     }
   }
+  gaps.push(
+    gap('GAP-version', 'request_information', hasObservation(next, 'ticket.version'), 'version', undefined, 'ticket.version'),
+  );
+  gaps.push(
+    gap(
+      'GAP-environment',
+      'request_information',
+      hasObservation(next, 'ticket.environment'),
+      'environment',
+      undefined,
+      'ticket.environment',
+    ),
+  );
+  gaps.push(
+    gap(
+      'GAP-check-change',
+      'check_change',
+      next.evidence.some((item) => item.evidenceType === 'pull_request' || item.evidenceType === 'commit'),
+      'checkChange',
+    ),
+  );
+  gaps.push(
+    gap(
+      'GAP-check-deployment',
+      'check_deployment',
+      next.evidence.some((item) => item.evidenceType === 'deployment'),
+      'checkDeployment',
+    ),
+  );
   next.gaps = gaps;
+  refreshSteps(next);
   return next;
 }
 
-function gap(id, kind, filled, name, hypothesisId) {
+function searchableGap(gap) {
+  return gap.status === 'Open' && gap.kind !== 'human_confirmation' && gap.kind !== 'request_information';
+}
+
+function hitTypes(kind) {
+  if (kind === 'link_ticket') {
+    return new Set(['ticket']);
+  }
+  if (kind === 'check_change') {
+    return new Set(['pull_request', 'commit']);
+  }
+  if (kind === 'check_deployment') {
+    return new Set(['deployment']);
+  }
+  return new Set(['incident', 'bug', 'knowledge']);
+}
+
+function hasObservation(state, label) {
+  return (state.understanding || []).some((item) => item.label === label && item.value);
+}
+
+function attachIntake(state, { summary, description, context }) {
+  const observed = observeTicket({ summary, description }).filter(
+    (item) => !(state.understanding || []).some((have) => have.label === item.label),
+  );
+  const accepted = acceptContext(context).filter(
+    (item) => !(state.context || []).some((have) => have.label === item.label),
+  );
+  if (observed.length === 0 && accepted.length === 0) {
+    return syncGaps(state);
+  }
+  return note(
+    state,
+    'understanding',
+    'Record ticket observations',
+    'observations_recorded',
+    'Recorded observations from the ticket. They are not a conclusion.',
+    (next) => {
+      next.understanding = [...(next.understanding || []), ...observed];
+      next.context = [...(next.context || []), ...accepted];
+    },
+  );
+}
+
+function acceptContext(items) {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+  const accepted = [];
+  for (const item of items) {
+    const label = item?.label;
+    const value = typeof item?.value === 'string' ? item.value.trim() : '';
+    if (!CONTEXT_LABELS.has(label) || !value || accepted.some((have) => have.label === label)) {
+      continue;
+    }
+    accepted.push({ label, value, basis: 'problem.readFromField' });
+  }
+  return accepted;
+}
+
+function refreshSteps(state) {
+  const waiting = (state.gaps || []).some((item) => item.kind === 'request_information' && item.status === 'Open');
+  if ((state.understanding || []).length > 0) {
+    markStep(
+      state,
+      'Problem Understanding',
+      'In Progress',
+      waiting
+        ? 'Observations were recorded from the ticket text. A person still needs to supply a missing field.'
+        : 'Observations were recorded from the ticket text. They are not a conclusion.',
+    );
+  }
+  if ((state.evidence || []).length > 0) {
+    markStep(state, 'Evidence Collection', 'In Progress', 'Evidence is recorded and is not a root cause.');
+  }
+  if ((state.relationships || []).some((item) => item.relation !== 'reported_as')) {
+    markStep(
+      state,
+      'Problem Correlation',
+      'In Progress',
+      'Relationships are correlations or references, not causes.',
+    );
+  }
+}
+
+function gap(id, kind, filled, name, hypothesisId, label) {
   return {
     id,
     kind,
     status: filled ? 'Filled' : 'Open',
     detail: `problem.gap.${name}.${filled ? 'filled' : 'open'}`,
     ...(hypothesisId ? { hypothesisId } : {}),
+    ...(label ? { label } : {}),
   };
 }

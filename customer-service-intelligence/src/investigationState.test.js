@@ -19,6 +19,7 @@ import {
   stageAction,
   submitKnowledgeReview,
   submitReview,
+  supplyField,
   toResolution,
 } from './investigationState.js';
 
@@ -121,10 +122,10 @@ test('high-risk writes wait for approval and knowledge is published only from re
   const linked = finishAction(approved.state, { actionId: approved.action.id, ok: true, resultRef: 'SD-1|BUG-1' });
   const again = stageAction(linked, { actionType: 'link_bug', target: 'SD-1|BUG-1', summary: 'Link the existing bug' });
   const reply = stageAction(linked, { actionType: 'customer_reply', target: 'SD-1', summary: 'We are investigating' });
-  const held = finishAction(decideAction(reply.state, { actionId: reply.action.id, decision: 'approved' }).state, {
+  const replied = finishAction(decideAction(reply.state, { actionId: reply.action.id, decision: 'approved' }).state, {
     actionId: reply.action.id,
     ok: true,
-    resultRef: 'held',
+    resultRef: '15',
   });
 
   assert.equal(draft.execute, true);
@@ -152,7 +153,9 @@ test('high-risk writes wait for approval and knowledge is published only from re
   assert.equal(approved.execute, true);
   assert.equal(again.execute, false);
   assert.equal(linked.actions.filter((item) => item.actionType === 'link_bug').length, 1);
-  assert.equal(held.actions.find((item) => item.actionType === 'customer_reply').resultRef, 'held');
+  assert.equal(replied.actions.find((item) => item.actionType === 'customer_reply').resultRef, '15');
+  assert.match(replied.audit.at(-1).summary, /Posted a public reply/);
+  assert.equal(replied.hypotheses[0].status, 'Under Investigation');
   assert.equal(published.knowledge[0].status, 'Published');
   assert.equal(published.hypotheses[0].status, 'Under Investigation');
   assert.equal(published.status, 'Investigation');
@@ -248,6 +251,11 @@ test('only a person can confirm a hypothesis after validation passes', () => {
   assert.equal(confirmed.hypotheses[0].confirmer, 'Ada');
   assert.equal(confirmed.hypotheses[0].confirmationBasis, 'Timeout rate stayed under 1% for 30 minutes.');
   assert.equal(confirmed.status, 'Investigation');
+  assert.equal(confirmed.knowledge[0].status, 'Pending compilation');
+  assert.equal(confirmed.knowledge[0].sourceHypothesisId, 'HYP-0001');
+  assert.match(confirmed.knowledge[0].body, /EV-0001 BUG-1/);
+  assert.match(confirmed.knowledge[0].body, /Ada/);
+  assert.equal(again.knowledge.length, 1);
   assert.equal(confirmed.gaps.find((gap) => gap.kind === 'human_confirmation').status, 'Filled');
   assert.equal(again.audit.length, confirmed.audit.length);
   assert.equal(recordDiagnostic(confirmed).hypotheses[0].status, 'Confirmed');
@@ -318,4 +326,36 @@ test('an agent run resumes the same approval and does not confirm a hypothesis',
   assert.equal(finished.agentRuns[0].status, 'completed');
   assert.equal(finished.gapHits.find((hit) => hit.id === second.id).decision, 'declined');
   assert.equal(finished.hypotheses[0].status, 'Proposed');
+});
+
+test('missing version and environment stay a supplement until a person supplies them', () => {
+  const opened = openProblem(null, {
+    problemId: 'PRB-7',
+    summary: 'API timeout',
+    description: 'HTTP 504 while submitting orders',
+    ticketKey: 'SD-9',
+    context: [
+      { label: 'field.organization', value: 'Acme' },
+      { label: 'caused_by', value: 'pool' },
+    ],
+  });
+
+  assert.equal(opened.understanding.find((item) => item.label === 'ticket.error').value, '504');
+  assert.equal(opened.understanding.find((item) => item.label === 'ticket.error').basis, 'ticket.observedText');
+  assert.equal(opened.context.length, 1);
+  assert.equal(opened.context[0].basis, 'problem.readFromField');
+  assert.equal(opened.gaps.find((gap) => gap.id === 'GAP-version').status, 'Open');
+  assert.equal(opened.gaps.find((gap) => gap.id === 'GAP-version').kind, 'request_information');
+  assert.throws(() => stageGapHits(opened, { gapId: 'GAP-version', hits: [] }), /open gap was not found/);
+  assert.equal(JSON.stringify(opened).includes('caused_by'), false);
+
+  const supplied = supplyField(supplyField(opened, { label: 'ticket.version', value: '3.2.1' }), {
+    label: 'ticket.environment',
+    value: 'production',
+  });
+  assert.equal(supplied.understanding.find((item) => item.label === 'ticket.version').basis, 'problem.suppliedByPerson');
+  assert.equal(supplied.gaps.find((gap) => gap.id === 'GAP-version').status, 'Filled');
+  assert.equal(supplied.gaps.find((gap) => gap.id === 'GAP-environment').status, 'Filled');
+  assert.equal(supplyField(supplied, { label: 'ticket.version', value: '9.9.9' }).understanding.filter((item) => item.label === 'ticket.version').length, 1);
+  assert.throws(() => supplyField(opened, { label: 'ticket.symptom', value: 'other' }), /version or environment/);
 });

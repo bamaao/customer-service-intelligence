@@ -15,7 +15,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       if (problem.rows.length === 0) {
         return null;
       }
-      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations, gapHits, agentRuns, agentSteps] =
+      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations, gapHits, agentRuns, agentSteps, observations] =
         await Promise.all([
         query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
         query(
@@ -60,7 +60,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         ),
         query(
           sql,
-          'SELECT knowledge_id, title, status, source_action_id FROM knowledge_records WHERE problem_id = ? ORDER BY knowledge_id',
+          'SELECT knowledge_id, title, status, source_action_id, source_hypothesis_id, body FROM knowledge_records WHERE problem_id = ? ORDER BY knowledge_id',
           problemId,
         ),
         query(
@@ -92,6 +92,11 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         query(
           sql,
           'SELECT run_id, step_id, gap_id, status, hit_ids FROM agent_steps WHERE problem_id = ? ORDER BY step_id',
+          problemId,
+        ),
+        query(
+          sql,
+          'SELECT observation_id, section, label, value, basis FROM problem_observations WHERE problem_id = ? ORDER BY observation_id',
           problemId,
         ),
       ]);
@@ -156,7 +161,10 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           id: item.knowledge_id,
           title: item.title,
           status: item.status,
-          sourceActionId: item.source_action_id,
+          ...(item.source_hypothesis_id
+            ? { sourceHypothesisId: item.source_hypothesis_id }
+            : { sourceActionId: item.source_action_id }),
+          ...(item.body ? { body: item.body } : {}),
         })),
         tasks: tasks.rows.map((item) => ({
           id: item.task_id,
@@ -194,6 +202,12 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           summary: item.summary,
           decision: item.decision,
         })),
+        understanding: observations.rows
+          .filter((item) => item.section === 'understanding')
+          .map((item) => ({ label: item.label, value: item.value, basis: item.basis })),
+        context: observations.rows
+          .filter((item) => item.section === 'context')
+          .map((item) => ({ label: item.label, value: item.value, basis: item.basis })),
         agentRuns: agentRuns.rows.map((run) => ({
           id: run.run_id,
           status: run.status,
@@ -228,6 +242,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM agent_steps WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM agent_runs WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM hypothesis_confirmations WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM problem_observations WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
       await query(
         sql,
@@ -352,13 +367,42 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       for (const item of state.knowledge || []) {
         await query(
           sql,
-          'INSERT INTO knowledge_records (problem_id, knowledge_id, title, status, source_action_id) VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO knowledge_records (problem_id, knowledge_id, title, status, source_action_id, source_hypothesis_id, body) VALUES (?, ?, ?, ?, ?, ?, ?)',
           problemId,
           item.id,
           item.title,
           item.status,
-          item.sourceActionId,
+          item.sourceActionId || item.sourceHypothesisId || '',
+          item.sourceHypothesisId ?? null,
+          item.body ?? null,
         );
+      }
+      let observationSequence = 1;
+      for (const item of state.understanding || []) {
+        await query(
+          sql,
+          'INSERT INTO problem_observations (problem_id, observation_id, section, label, value, basis) VALUES (?, ?, ?, ?, ?, ?)',
+          problemId,
+          observationId(observationSequence),
+          'understanding',
+          item.label,
+          item.value,
+          item.basis,
+        );
+        observationSequence += 1;
+      }
+      for (const item of state.context || []) {
+        await query(
+          sql,
+          'INSERT INTO problem_observations (problem_id, observation_id, section, label, value, basis) VALUES (?, ?, ?, ?, ?, ?)',
+          problemId,
+          observationId(observationSequence),
+          'context',
+          item.label,
+          item.value,
+          item.basis,
+        );
+        observationSequence += 1;
       }
       for (const item of state.tasks) {
         await query(
@@ -492,4 +536,8 @@ function linkedIds(rows, hypothesisId, role) {
 
 function query(sql, statement, ...params) {
   return sql.prepare(statement).bindParams(...params).execute();
+}
+
+function observationId(sequence) {
+  return `OBS-${String(sequence).padStart(4, '0')}`;
 }

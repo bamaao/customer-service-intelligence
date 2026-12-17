@@ -159,6 +159,20 @@ export const CREATE_GAP_HITS = `CREATE TABLE IF NOT EXISTS gap_hits (
   PRIMARY KEY (problem_id, hit_id)
 )`;
 
+export const CREATE_OBSERVATIONS = `CREATE TABLE IF NOT EXISTS problem_observations (
+  problem_id VARCHAR(64) NOT NULL,
+  observation_id VARCHAR(64) NOT NULL,
+  section VARCHAR(32) NOT NULL,
+  label VARCHAR(64) NOT NULL,
+  value VARCHAR(2000) NOT NULL,
+  basis VARCHAR(64) NOT NULL,
+  PRIMARY KEY (problem_id, observation_id)
+)`;
+
+export const ADD_KNOWLEDGE_HYPOTHESIS = `ALTER TABLE knowledge_records ADD COLUMN source_hypothesis_id VARCHAR(64) NULL`;
+
+export const ADD_KNOWLEDGE_BODY = `ALTER TABLE knowledge_records ADD COLUMN body VARCHAR(4000) NULL`;
+
 export const CREATE_CONFIRMATIONS = `CREATE TABLE IF NOT EXISTS hypothesis_confirmations (
   problem_id VARCHAR(64) NOT NULL,
   hypothesis_id VARCHAR(64) NOT NULL,
@@ -185,7 +199,10 @@ const runner = migrationRunner
   .enqueue('v015_create_hypothesis_confirmations', CREATE_CONFIRMATIONS)
   .enqueue('v016_create_gap_hits', CREATE_GAP_HITS)
   .enqueue('v017_create_agent_runs', CREATE_AGENT_RUNS)
-  .enqueue('v018_create_agent_steps', CREATE_AGENT_STEPS);
+  .enqueue('v018_create_agent_steps', CREATE_AGENT_STEPS)
+  .enqueue('v019_create_problem_observations', CREATE_OBSERVATIONS)
+  .enqueue('v020_add_knowledge_hypothesis', ADD_KNOWLEDGE_HYPOTHESIS)
+  .enqueue('v021_add_knowledge_body', ADD_KNOWLEDGE_BODY);
 
 export const applyMigrations = () => runner.run();
 

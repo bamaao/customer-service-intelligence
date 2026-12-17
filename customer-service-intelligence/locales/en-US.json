@@ -8,7 +8,10 @@
   "field": {
     "project": "Project",
     "status": "Status",
-    "issueType": "Issue type"
+    "issueType": "Issue type",
+    "organization": "Customer organization",
+    "product": "Product",
+    "component": "Component"
   },
   "common": {
     "loading": "Loading",
@@ -107,6 +110,8 @@
       "bug": "Bug",
       "incident": "Incident",
       "pull_request": "Pull request",
+      "commit": "Commit",
+      "deployment": "Deployment",
       "knowledge": "Knowledge page"
     },
     "sourceObject": "Source id",
@@ -136,6 +141,7 @@
     "requestPublication": "Request publication",
     "requestAction": "Request action",
     "actionSummary": "What this action does",
+    "customerReplyNote": "After approval, a public reply is posted. Jira Service Management notifies the customer when public-comment notification is on and the customer has not turned notifications off. The app does not record whether the email arrived.",
     "actionRequired": "An action needs a target and a summary.",
     "actionType": {
       "jsm_note": "JSM note",
@@ -157,6 +163,11 @@
     },
     "duplicateBug": "A similar bug already exists: {keys}. Link it instead of creating another.",
     "bugSummaryRequired": "The bug summary does not have enough words to check for duplicates, so nothing was created.",
+    "understanding": "Observations recorded from the ticket",
+    "context": "Context read from the ticket",
+    "supplyField": "Record this field",
+    "suppliedByPerson": "Supplied by a person, not read from the ticket text",
+    "readFromField": "Read from a ticket field",
     "gaps": "Evidence gaps",
     "searchGap": "Search this gap",
     "recordHit": "Record this hit",
@@ -193,6 +204,22 @@
       "humanConfirmation": {
         "open": "Validation passed. A person still has to confirm the root cause.",
         "filled": "A person confirmed this hypothesis. The problem stays open."
+      },
+      "version": {
+        "open": "The ticket text has no version. A person has to supply it. The system will not assume one.",
+        "filled": "The version is recorded."
+      },
+      "environment": {
+        "open": "The ticket text has no environment. A person has to supply it. The system will not assume one.",
+        "filled": "The environment is recorded."
+      },
+      "checkChange": {
+        "open": "No code change is recorded. Search looks only at repositories this user can access recently, and does not invent a pull request or commit.",
+        "filled": "A pull request or commit is recorded. It is not a root cause."
+      },
+      "checkDeployment": {
+        "open": "No deployment is recorded. Only a deployment that names the issue or matches a recorded commit is kept.",
+        "filled": "A deployment is recorded. It is not a root cause."
       }
     },
     "confirmer": "Confirmer",
@@ -308,12 +335,24 @@
     "metricRaw": "Raw documents",
     "metricPages": "Wiki pages",
     "metricLinks": "Bidirectional links",
+    "metricClaims": "Claims",
     "compiled": "Compiled from source records",
     "notCompiled": "Not compiled",
-    "indexLive": "This compile uses BM25, TF-IDF, and a link graph. There is no neural embedder.",
-    "notCompiledBody": "There are no investigation records to compile. This page does not show sample entries.",
+    "indexLive": "Retrieval uses BM25, TF-IDF, and a link graph. Dense vectors stay out until an embedding model is configured.",
+    "indexLiveDense": "Retrieval uses BM25, TF-IDF, the link graph, and dense vectors.",
+    "notCompiledBody": "Opening this page does not compile. Use the compile button, or wait for the hourly run. The hourly run only refreshes saved investigations, uploaded documents, and recorded pull requests.",
+    "noCorpusBody": "This compile found no investigations, uploads, or recorded pull requests.",
+    "compiledAt": "Last compile: {at}, trigger: {trigger}.",
+    "compile": "Compile now",
+    "uploadTitle": "Add a source document",
+    "uploadName": "Title",
+    "uploadBody": "Text",
+    "uploadSubmit": "Save and compile",
+    "uploadFile": "Upload a text file",
+    "uploadFileDescription": "Accepts .txt, .md, .csv, and .log. The file text is stored as a raw source.",
     "stepRaw": "Raw documents",
     "stepCompile": "Compiled pages",
+    "stepClaims": "Claims",
     "stepLinks": "Links",
     "stepIndex": "Retrieval index",
     "stepCount": "{count}",
@@ -321,13 +360,46 @@
     "stepIndexDense": "BM25, dense vectors, and the link graph",
     "stepNotRun": "Not run",
     "pageActive": "Compiled",
+    "pageStale": "Missing from the latest fetch",
+    "claimRecorded": "Recorded, not a verified fact",
+    "claimConfirmed": "Confirmed hypothesis",
+    "claimUnconfirmed": "Unconfirmed hypothesis",
     "searchTitle": "Search compiled pages",
     "query": "Query",
     "search": "Search",
+    "trigger": {
+      "manual": "manual",
+      "schedule": "hourly"
+    },
+    "bitbucket": {
+      "recorded_evidence": "Code changes include only pull requests already recorded on an investigation. Bitbucket is not read.",
+      "not_connected": "No recorded pull request is in the corpus, and Bitbucket is not connected."
+    },
+    "vector": {
+      "dense": "This compile stored dense vectors.",
+      "bge-m3": "Dense vectors come from Cloudflare bge-m3. Pages and queries use the same model.",
+      "gemini-embedding-2": "Dense vectors come from gemini-embedding-2. On the free tier Google may use this text to improve its products, so ticket and Confluence text should use a paid key.",
+      "not_configured": "No embedding model is configured, so retrieval has no dense vectors."
+    },
+    "compiler": {
+      "llama": "Ingest, query routing, and lint use Cloudflare Llama 3.3 70B. Without credentials those steps make no request.",
+      "model": "Ingest, query routing, and lint use the configured chat model.",
+      "not_configured": "No chat model is configured. Ingest, query, and lint stay on rules and do not call an LLM."
+    },
+    "lint": "Lint: {broken} broken links, {orphans} isolated pages, {dangling} missing raw refs, {findings} semantic findings. Findings do not edit pages or confirm hypotheses.",
+    "finding": {
+      "stale": "Stale",
+      "conflict": "Conflict",
+      "overlap": "Overlap"
+    },
+    "answerUnconfirmed": "This answer was written from the current retrieval. It is not a verified fact.",
+    "writeBack": "Save as a synthesis page",
+    "writeBackAccepted": "Saved as a synthesis page and labeled as not a verified fact.",
     "reason": {
       "jsm_not_connected": "The app is not installed, so there is no compiled wiki to search.",
       "permission_denied": "This account cannot read the queue, so knowledge was not compiled.",
-      "no_corpus": "There are no investigation records to compile."
+      "no_corpus": "There are no investigation records to compile.",
+      "not_compiled": "Nothing has been compiled yet. Opening the page does not compile."
     }
   },
   "workspace": {

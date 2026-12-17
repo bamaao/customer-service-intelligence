@@ -147,6 +147,7 @@ export const ProblemResolution = ({ problemId }) => {
   const [confirmationBasis, setConfirmationBasis] = useState('');
   const [actionTarget, setActionTarget] = useState('');
   const [actionSummary, setActionSummary] = useState('');
+  const [supplied, setSupplied] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -298,6 +299,50 @@ export const ProblemResolution = ({ problemId }) => {
         </Inline>
       </Stack>
 
+      {problem.understanding?.length ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('problem.understanding')}
+          </Heading>
+          <List type="unordered">
+            {problem.understanding.map((item) => (
+              <ListItem key={item.label}>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Text weight="semibold">{`${text(item.label)}${text('common.labelSuffix')}`}</Text>
+                  <Text>{item.value}</Text>
+                  {item.basis ? (
+                    <Text size="small" color="color.text.subtlest">
+                      {text(item.basis)}
+                    </Text>
+                  ) : null}
+                </Inline>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
+      {problem.context?.length ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('problem.context')}
+          </Heading>
+          <List type="unordered">
+            {problem.context.map((item) => (
+              <ListItem key={item.label}>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Text weight="semibold">{`${text(item.label)}${text('common.labelSuffix')}`}</Text>
+                  <Text>{item.value}</Text>
+                  <Text size="small" color="color.text.subtlest">
+                    {text(item.basis)}
+                  </Text>
+                </Inline>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
       <Box xcss={dividerStyles} paddingBlockEnd="space.200">
         <Stack space="space.150">
           <Heading size="small" as="h2">
@@ -323,7 +368,30 @@ export const ProblemResolution = ({ problemId }) => {
             return (
               <Stack key={gap.id} space="space.100">
                 <Text>{text(gap.detail)}</Text>
-                {persisted && gap.status === 'Open' && gap.kind !== 'human_confirmation' ? (
+                {persisted && gap.status === 'Open' && gap.kind === 'request_information' ? (
+                  <Inline space="space.100" alignBlock="center" shouldWrap>
+                    <Textfield
+                      value={supplied[gap.id] || ''}
+                      placeholder={text(gap.label)}
+                      onChange={(event) => setSupplied((current) => ({ ...current, [gap.id]: event.target.value }))}
+                    />
+                    <Button
+                      appearance="primary"
+                      onClick={() => {
+                        const value = (supplied[gap.id] || '').trim();
+                        if (!value) {
+                          return;
+                        }
+                        run('supplyProblemField', { problemId, label: gap.label, value }).then(() => {
+                          setSupplied((current) => ({ ...current, [gap.id]: '' }));
+                        });
+                      }}
+                    >
+                      {text('problem.supplyField')}
+                    </Button>
+                  </Inline>
+                ) : null}
+                {persisted && gap.status === 'Open' && gap.kind !== 'human_confirmation' && gap.kind !== 'request_information' ? (
                   <Button appearance="default" onClick={() => run('searchProblemGap', { problemId, gapId: gap.id })}>
                     {text('problem.searchGap')}
                   </Button>
@@ -474,7 +542,8 @@ export const ProblemResolution = ({ problemId }) => {
             </Inline>
           ))}
           {problem.knowledge?.map((item) => (
-            <Inline key={item.id} space="space.100" alignBlock="center" shouldWrap>
+            <Stack key={item.id} space="space.050">
+            <Inline space="space.100" alignBlock="center" shouldWrap>
               <Text>{text('problem.knowledgeItem', { id: item.id, title: text(item.title), status: text(item.status) })}</Text>
               {persisted && item.status === 'Pending compilation' ? (
                 <Button appearance="default" onClick={() => run('submitProblemKnowledge', { problemId, knowledgeId: item.id })}>
@@ -497,6 +566,8 @@ export const ProblemResolution = ({ problemId }) => {
                 </Button>
               ) : null}
             </Inline>
+            {item.body ? <Text size="small">{item.body}</Text> : null}
+            </Stack>
           ))}
           {persisted ? (
             <Stack space="space.100">
@@ -507,6 +578,7 @@ export const ProblemResolution = ({ problemId }) => {
                   </Button>
                 ))}
               </Inline>
+              {actionType === 'customer_reply' ? <Text size="small">{text('problem.customerReplyNote')}</Text> : null}
               <Inline space="space.100" alignBlock="center" shouldWrap>
                 <Textfield
                   value={actionTarget}
@@ -579,7 +651,7 @@ export const ProblemResolution = ({ problemId }) => {
         {persisted ? (
           <Stack space="space.100">
             <Inline space="space.100" alignBlock="center" shouldWrap>
-              {['bug', 'incident', 'pull_request', 'knowledge'].map((kind) => (
+              {['bug', 'incident', 'pull_request', 'commit', 'deployment', 'knowledge'].map((kind) => (
                 <Button
                   key={kind}
                   appearance={evidenceKind === kind ? 'primary' : 'subtle'}

@@ -137,6 +137,7 @@ export function buildLiveTicket({ issue, similar, pages }) {
     issue.project ? { label: 'field.project', value: issue.project } : null,
     issue.status ? { label: 'field.status', value: issue.status } : null,
     issue.issueType ? { label: 'field.issueType', value: issue.issueType } : null,
+    issue.organization?.name ? { label: 'field.organization', value: issue.organization.name } : null,
   ].filter(Boolean);
   return {
     found: true,

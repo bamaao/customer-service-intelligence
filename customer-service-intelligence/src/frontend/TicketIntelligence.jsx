@@ -200,6 +200,10 @@ export const TicketIntelligence = ({ ticketKey }) => {
       problemId: `PRB-${ticket.key}`,
       ticketKey: ticket.key,
       summary: ticket.summary,
+      description: ticket.description || '',
+      context: Array.isArray(ticket.context)
+        ? ticket.context.filter((item) => item?.label && item?.value).map((item) => ({ label: item.label, value: item.value }))
+        : [],
     }).then((result) => {
       if (result?.found && result.source?.kind === 'sql') {
         navigate(`/problem-resolution/PRB-${ticket.key}`);

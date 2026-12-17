@@ -70,6 +70,47 @@ test('jira client reads queue counts, issues, and confluence as the user', async
   assert.match(calls[3].url, /\/wiki\/rest\/api\/search\?cql=/);
 });
 
+test('issue documents and confluence page bodies are plain text', async () => {
+  const calls = [];
+  const client = createJiraClient({
+    route,
+    requestJira: async (url) => {
+      calls.push(String(url));
+      return response(200, {
+        issues: [
+          {
+            key: 'SD-3',
+            fields: {
+              summary: 'Timeout',
+              project: { name: 'Support' },
+              description: {
+                type: 'doc',
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'HTTP 504' }] }],
+              },
+            },
+          },
+        ],
+      });
+    },
+    requestConfluence: async (url) => {
+      calls.push(String(url));
+      return response(200, {
+        id: '99',
+        title: '超时排查',
+        body: { storage: { value: '<p>连接池耗尽。</p>' } },
+      });
+    },
+  });
+
+  const issues = await client.issueDocuments('projectType = service_desk', 25);
+  const page = await client.confluencePage('99');
+  assert.equal(issues[0].description, 'HTTP 504');
+  assert.equal(issues[0].project, 'Support');
+  assert.match(calls[0], /fields=summary,description,issuetype,project/);
+  assert.equal(page.text, '连接池耗尽。');
+  assert.match(calls[1], /\/wiki\/rest\/api\/content\/99\?expand=body.storage/);
+});
+
 test('missing issues are empty and forbidden responses keep their status', async () => {
   const client = createJiraClient({
     route,
@@ -105,11 +146,15 @@ test('writes a bug link, a ticket comment, a transition, and a confluence draft'
 
   assert.equal((await client.linkIssues('SD-1', 'BUG-1')).id, 'SD-1|BUG-1');
   assert.equal((await client.addComment('SD-1', 'Internal note')).id, '10');
+  assert.equal((await client.addPublicComment('SD-1', 'We are investigating')).id, '10');
   assert.equal((await client.transition('SD-1', 'Done')).id, '31');
   assert.equal((await client.createDraft({ spaceKey: 'SUP', title: 'Runbook' })).id, '99');
   assert.equal(calls[0].url, '/rest/api/3/issueLink');
   assert.match(calls[1].body, /Internal note/);
-  assert.match(calls[3].body, /"id":"31"/);
+  assert.match(calls[2].url, /\/rest\/servicedeskapi\/request\/SD-1\/comment$/);
+  assert.match(calls[2].body, /"public":true/);
+  assert.match(calls[2].body, /We are investigating/);
+  assert.match(calls.find((call) => call.method === 'POST' && String(call.url).endsWith('/transitions')).body, /"id":"31"/);
   assert.match(calls.at(-1).body, /"status":"draft"/);
 });
 
