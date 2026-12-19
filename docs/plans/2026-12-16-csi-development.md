@@ -24,7 +24,7 @@ UI Kit 页面和左侧导航已经接上。已安装时，工作台和工单读 
 
 这五个页面按一条流程衔接：工作台打开工单，工单进入该工单的调查，调查再打开该客户和知识沉淀。没有单独的关系页。
 
-应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 8.3.0，服务 key 是 `csi`。8.3.0 已部署。主版本 8 来自新增 `write:servicedesk-request`。Cloudflare 账号和令牌已写入 development 变量。稠密最近邻走 Vectorize，关键词走 `wiki_postings`，链接走 `wiki_links`。要在知识页再编译一次，这三路索引才会写入。
+应用已注册，并安装在演示站点 `one-atlas-jjmz.atlassian.net` 的 Jira 和 Confluence 上。`development` 环境当前是 8.5.0，服务 key 是 `csi`。8.5.0 已部署。8.5.0 只解开 Object Store 客户端的包装导出，主版本仍是 8，来自新增 `write:servicedesk-request`。Cloudflare 账号和令牌已写入 development 变量。稠密最近邻走 Vectorize，关键词走 `wiki_postings`，链接走 `wiki_links`。要在知识页再编译一次，这三路索引才会写入。
 
 `csi-service` 的调查状态放在可替换的 `InvestigationStore` 后面。默认进程是空的 `MemoryStore`，不预置问题。诊断和人工审核只追加任务与审计，假设保持未确认。页面不调用这些接口。
 
@@ -139,7 +139,7 @@ development 已部署 6.2.0。清单里的 `objectStore` 模块要等下一次�
 
 计划在 `docs/plans/2026-12-17-wiki-agent.md`。对话模型是 Cloudflare `@cf/meta/llama-3.3-70b-instruct-fp8-fast`，复用上面的 Cloudflare 变量，不新增出站主机，也不接 Gemini 对话模型。没有变量时三条环都不发请求。
 
-Ingest 每次最多编译 4 篇未过期原文。综合、实体和主张必须带原文定位；主张保持已记录。Query 最多 3 步，可扩展链接或回看原文，回答里的每处来源都必须在本次读到的定位里。写入综合页要单独接受。Lint 每次编译都检查断链、孤立页和失效原文；语义发现只保存，不改词条，也不确认假设。`npm test` 98 项通过。这版还没有部署。
+Ingest 按 LLM Wiki 的写时编译来做：每一篇有变化的原文整份交给模型，并附上检索到的相关词条全文，不再截成 4 篇、每篇 1200 字。原文页仍保存全文。综合、实体和主张必须带原文定位；主张保持已记录。Query 仍是有界检索：最多 3 步，可扩展链接或回看原文，回答里的每处来源都必须在本次读到的定位里。写入综合页要单独接受。Lint 每次编译都检查断链、孤立页和失效原文；语义发现只保存，不改词条，也不确认假设。`npm test` 126 项通过。这版还没有部署。
 
 ### 17. PRE 流程（代码已写，未部署）
 
@@ -160,3 +160,11 @@ Ingest 每次最多编译 4 篇未过期原文。综合、实体和主张必须�
 ### 21. 倒排表与链接表
 
 关键词索引写入 Forge SQL 的 `wiki_postings`，文档长度在 `wiki_documents`，链接和上下文片段在 `wiki_links`。编译替换这三张表。搜索按查询词读取倒排，再沿出链加权；图扩展可读出链、入链和最多两跳。零入度页面由 `wiki_documents` 对 `wiki_links` 的差集得到。稠密向量仍走 Vectorize。没有 SQL 索引时，BM25 和链接仍在内存里现算。编译同时把 `knowledge-base/SCHEMA.md`、`knowledge-base/wiki/lint_report.md`、原文和词条 Markdown 写入 Forge Object Store。`npm test` 121 项通过。
+
+### 22. PRE 知识闭环（development 8.5.0 已在站点走了一段，闭环未完成）
+
+计划在 `docs/plans/2026-12-17-pre-knowledge-loop.md`。调查的知识缺口检索已编译 Wiki。待编译草稿不进索引。批准发布并保存后，按已保存调查做一次非实时编译，正文写成来源页，定位是 `问题编号:知识编号`。索引写入失败时草稿退回待审核。带正文的已发布知识出现后，人才能关闭问题。确认和审核仍不关闭。闭环代码部署前 `npm test` 120 项通过。Object Store 包装导出的修复另有 2 项测试通过，全量套件没有在这次修复后再跑。
+
+development 8.4.0 先部署了闭环代码。站点上打开调查时，`@forge/object-store` 的动态导入没有直接给出 `createUploadUrl`，8.5.0 改为从包装导出里取出客户端。安装仍是主版本 8。
+
+2026-12-18 在 `one-atlas-jjmz.atlassian.net` 的 `ITS-6263` 上打开了 `PRB-ITS-6263`，状态仍是调查中。已记下工单观察、由人补充的「工单原文未写版本」、事件证据 `EV-0001`、一条待验证假设、一条未开始的方案，并批准了 `ACT-0001`。这条 JSM 备注已写到工单评论 `84900`（2026-12-18T05:04:17.811Z），正文只说明这是 development 试跑，没有验证结果，也没有确认根因。知识页「立即编译」在 25 秒函数时限处超时，知识检索和已知 Bug 检索都没有命中。没有把验证标成通过，没有确认根因，没有发布知识，也没有关闭问题。

@@ -26,6 +26,39 @@ export function documentsFromProblem(problem) {
 }
 
 const VECTOR_WIDTH = 64;
+const CLUSTER_JACCARD = 0.5;
+const CLUSTER_STOPWORDS = new Set([
+  'about', 'after', 'again', 'all', 'also', 'and', 'any', 'app', 'application', 'are', 'because', 'been',
+  'before', 'being', 'between', 'bug', 'bugs', 'but', 'can', 'cannot', 'could', 'data', 'does', 'during',
+  'error', 'failed', 'failure', 'for', 'from', 'get', 'got', 'had', 'has', 'have', 'help', 'here', 'high',
+  'incident', 'incidents', 'into', 'issue', 'issues', 'its', 'just', 'made', 'make', 'more', 'most', 'need',
+  'needs', 'new', 'not', 'off', 'one', 'only', 'open', 'other', 'our', 'out', 'over', 'please', 'problem',
+  'problems', 'production', 'request', 'service', 'services', 'should', 'since', 'some', 'status', 'still',
+  'such', 'system', 'team', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'they', 'this', 'ticket',
+  'tickets', 'time', 'times', 'too', 'two', 'type', 'under', 'until', 'update', 'updated', 'user', 'users',
+  'using', 'very', 'via', 'was', 'were', 'what', 'when', 'where', 'which', 'while', 'will', 'with', 'within',
+  'without', 'work', 'working', 'would', 'you', 'your',
+]);
+
+export function contentTerms(value) {
+  const terms = [];
+  const seen = new Set();
+  for (const raw of String(value ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    if (!raw || CLUSTER_STOPWORDS.has(raw) || /^\d+$/.test(raw)) {
+      continue;
+    }
+    const latin = /^[a-z0-9]+$/.test(raw);
+    if (latin ? raw.length < 3 : raw.length < 2) {
+      continue;
+    }
+    if (seen.has(raw)) {
+      continue;
+    }
+    seen.add(raw);
+    terms.push(raw);
+  }
+  return terms;
+}
 
 function objectKey(kind, problemId) {
   const safe = String(problemId ?? '').replace(/[^A-Za-z0-9_-]/g, '_');
@@ -134,6 +167,7 @@ function vectorPayload(documents) {
       source: document.source,
       title: document.title,
       ...(document.status ? { status: document.status } : {}),
+      terms: contentTerms(`${document.title || ''} ${document.text || ''}`),
       vector: embed(`${document.title || ''} ${document.text || ''}`),
     })),
   };
@@ -156,7 +190,45 @@ export function buildIndexPayload(kind, documents) {
   return kind === 'vector' ? vectorPayload(documents) : graphPayload(documents);
 }
 
-export function similarClusters(entries, threshold = 0.5) {
+function jaccard(left, right) {
+  if (!left.length || !right.length) {
+    return 0;
+  }
+  const rightSet = new Set(right);
+  let shared = 0;
+  for (const term of left) {
+    if (rightSet.has(term)) {
+      shared += 1;
+    }
+  }
+  return shared / (left.length + right.length - shared);
+}
+
+function termsOf(entry) {
+  if (Array.isArray(entry.terms) && entry.terms.length) {
+    return entry.terms;
+  }
+  return contentTerms(entry.title || '');
+}
+
+function sharedTerms(members) {
+  const counts = new Map();
+  for (const member of members) {
+    for (const term of member.terms) {
+      counts.set(term, (counts.get(term) || 0) + 1);
+    }
+  }
+  const everyMember = [...counts.keys()].filter((term) => counts.get(term) === members.length).sort();
+  if (everyMember.length) {
+    return everyMember;
+  }
+  return [...counts.entries()]
+    .filter(([, count]) => count > 1)
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .map(([term]) => term);
+}
+
+export function similarClusters(entries, threshold = CLUSTER_JACCARD) {
   const usable = (entries || []).filter(
     (entry) => entry?.vector && (entry.source === 'jsm_ticket' || entry.source === 'problem'),
   );
@@ -177,7 +249,7 @@ export function similarClusters(entries, threshold = 0.5) {
   };
   for (let left = 0; left < usable.length; left += 1) {
     for (let right = left + 1; right < usable.length; right += 1) {
-      if (cosine(usable[left].vector, usable[right].vector) >= threshold) {
+      if (jaccard(termsOf(usable[left]), termsOf(usable[right])) >= threshold) {
         unite(left, right);
       }
     }
@@ -186,14 +258,23 @@ export function similarClusters(entries, threshold = 0.5) {
   usable.forEach((entry, index) => {
     const root = find(index);
     const members = groups.get(root) || [];
-    members.push({ id: entry.id, source: entry.source, title: entry.title || entry.id });
+    members.push({
+      id: entry.id,
+      source: entry.source,
+      title: entry.title || entry.id,
+      terms: termsOf(entry),
+    });
     groups.set(root, members);
   });
   return [...groups.values()]
     .filter((members) => members.length > 1)
     .map((members) => {
       const sorted = [...members].sort((left, right) => String(left.id).localeCompare(String(right.id)));
-      return { id: sorted.map((member) => member.id).join('+'), members: sorted };
+      return {
+        id: sorted.map((member) => member.id).join('+'),
+        terms: sharedTerms(sorted),
+        members: sorted.map(({ terms, ...member }) => member),
+      };
     })
     .sort((left, right) => left.id.localeCompare(right.id));
 }

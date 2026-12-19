@@ -8,7 +8,7 @@ page_id: SCHEMA
 status: active
 ---
 
-# 编译契约
+# 导入契约
 
 一份词条只写一个主题。新的实体、概念或跨文档结论另建词条；同一主题的新证据补进已有词条。
 
@@ -25,7 +25,7 @@ export function knowledgeObjects(corpus = {}) {
     { key: LINT_REPORT_KEY, body: lintReport(corpus) },
   ];
   for (const document of corpus.raw || []) {
-    objects.push({ key: rawKey(document), body: rawMarkdown(document) });
+    objects.push(rawFile(document));
   }
   for (const page of corpus.pages || []) {
     objects.push({ key: wikiKey(page.pageId), body: pageMarkdown(page, corpus.compiledAt) });
@@ -82,6 +82,14 @@ function pageMarkdown(page, compiledAt) {
     String(page.body || ''),
     '',
   ].join('\n');
+}
+
+export function rawObjectKey(document) {
+  return rawKey(document);
+}
+
+export function rawFile(document) {
+  return { key: rawKey(document), body: rawMarkdown(document) };
 }
 
 function rawMarkdown(document) {

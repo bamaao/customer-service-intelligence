@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
-import { createForgeObjectStore } from './objectStore.js';
+import { createForgeObjectStore, resolveObjectStoreClient } from './objectStore.js';
+
+test('the object store client is taken from a wrapped package export', () => {
+  const client = { createUploadUrl() {}, createDownloadUrl() {} };
+  assert.equal(resolveObjectStoreClient({ default: { objectStore: client } }), client);
+  assert.equal(resolveObjectStoreClient({ default: client }), client);
+  assert.equal(resolveObjectStoreClient({ createUploadUrl: 'no' }), undefined);
+});
 
 test('forge object store uploads with a sha256 checksum and downloads by key', async () => {
   const uploads = [];

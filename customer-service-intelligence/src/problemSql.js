@@ -9,13 +9,13 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await ensure();
       const problem = await query(
         sql,
-        'SELECT problem_id, summary, status FROM problems WHERE problem_id = ?',
+        'SELECT problem_id, summary, status, investigation_status, investigation_depth FROM problems WHERE problem_id = ?',
         problemId,
       );
       if (problem.rows.length === 0) {
         return null;
       }
-      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations, gapHits, agentRuns, agentSteps, observations] =
+      const [tickets, steps, evidence, hypotheses, tasks, audit, links, plans, actions, knowledge, provenance, relationships, gaps, confirmations, gapHits, agentRuns, agentSteps, observations, planTasks] =
         await Promise.all([
         query(sql, 'SELECT ticket_key FROM problem_tickets WHERE problem_id = ? ORDER BY ticket_key', problemId),
         query(
@@ -30,7 +30,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         ),
         query(
           sql,
-          'SELECT hypothesis_id, title, status, likelihood, supporting, contradicting FROM hypotheses WHERE problem_id = ? ORDER BY hypothesis_id',
+          'SELECT hypothesis_id, title, status, likelihood, supporting, contradicting, impact_scope, confidence, confidence_basis, confirmed_at FROM hypotheses WHERE problem_id = ? ORDER BY hypothesis_id',
           problemId,
         ),
         query(
@@ -50,7 +50,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         ),
         query(
           sql,
-          'SELECT plan_id, hypothesis_id, summary, validation_criteria, validation_status FROM resolution_plans WHERE problem_id = ? ORDER BY plan_id',
+          'SELECT plan_id, hypothesis_id, summary, validation_criteria, validation_status, risk, executor, rollback_plan, validation_method, plan_extra FROM resolution_plans WHERE problem_id = ? ORDER BY plan_id',
           problemId,
         ),
         query(
@@ -65,12 +65,12 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         ),
         query(
           sql,
-          'SELECT evidence_id, collected_at, source_locator, permission_basis FROM evidence_provenance WHERE problem_id = ? ORDER BY evidence_id',
+          'SELECT evidence_id, collected_at, source_locator, permission_basis, observed_at FROM evidence_provenance WHERE problem_id = ? ORDER BY evidence_id',
           problemId,
         ),
         query(
           sql,
-          'SELECT relationship_id, relation, from_id, to_id FROM problem_relationships WHERE problem_id = ? ORDER BY relationship_id',
+          'SELECT relationship_id, relation, from_id, to_id, relation_status, evidence_id, confirmer, basis FROM problem_relationships WHERE problem_id = ? ORDER BY relationship_id',
           problemId,
         ),
         query(
@@ -99,12 +99,35 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           'SELECT observation_id, section, label, value, basis FROM problem_observations WHERE problem_id = ? ORDER BY observation_id',
           problemId,
         ),
+        query(
+          sql,
+          'SELECT task_id, task_type, gap_id, gap_kind, status, dependency_ids, retry_count, max_retries, priority, assigned_capability, lease_until, result_summary FROM plan_tasks WHERE problem_id = ? ORDER BY task_id',
+          problemId,
+        ),
       ]);
       const row = problem.rows[0];
       return {
         id: row.problem_id,
         summary: row.summary,
         status: row.status,
+        investigation: {
+          status: row.investigation_status || 'Running',
+          depth: row.investigation_depth || 0,
+          tasks: (planTasks?.rows || []).map((item) => ({
+            id: item.task_id,
+            taskType: item.task_type,
+            gapId: item.gap_id,
+            gapKind: item.gap_kind,
+            status: item.status,
+            dependencyIds: item.dependency_ids ? String(item.dependency_ids).split(',').filter(Boolean) : [],
+            retryCount: item.retry_count,
+            maxRetries: item.max_retries,
+            priority: item.priority,
+            assignedCapability: item.assigned_capability,
+            leaseUntil: item.lease_until,
+            resultSummary: item.result_summary,
+          })),
+        },
         tickets: tickets.rows.map((item) => item.ticket_key),
         steps: steps.rows.map((item) => ({
           name: item.name,
@@ -121,6 +144,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
             summary: item.summary,
             validationStatus: item.validation_status,
             ...(origin?.collected_at ? { collectedAt: origin.collected_at } : {}),
+            ...(origin?.observed_at ? { observedAt: origin.observed_at } : {}),
             ...(origin?.source_locator ? { sourceLocator: origin.source_locator } : {}),
             ...(origin?.permission_basis ? { permissionBasis: origin.permission_basis } : {}),
           };
@@ -138,6 +162,10 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
             ...(item.contradicting ? { contradicting: item.contradicting } : {}),
             ...(confirmation?.confirmer ? { confirmer: confirmation.confirmer } : {}),
             ...(confirmation?.basis ? { confirmationBasis: confirmation.basis } : {}),
+            ...(item.impact_scope ? { impactScope: item.impact_scope } : {}),
+            ...(item.confidence ? { confidence: item.confidence } : {}),
+            ...(item.confidence_basis ? { confidenceBasis: item.confidence_basis } : {}),
+            ...(item.confirmed_at ? { confirmedAt: item.confirmed_at } : {}),
           };
         }),
         plans: plans.rows.map((item) => ({
@@ -146,6 +174,11 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           summary: item.summary,
           validationCriteria: item.validation_criteria,
           validationStatus: item.validation_status,
+          ...(item.risk ? { risk: item.risk } : {}),
+          ...(item.executor ? { executor: item.executor } : {}),
+          ...(item.rollback_plan ? { rollback: item.rollback_plan } : {}),
+          ...(item.validation_method ? { validationMethod: item.validation_method } : {}),
+          ...planExtra(item.plan_extra),
         })),
         actions: actions.rows.map((item) => ({
           id: item.action_id,
@@ -186,6 +219,10 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           relation: item.relation,
           fromId: item.from_id,
           toId: item.to_id,
+          ...(item.relation_status ? { status: item.relation_status } : {}),
+          ...(item.evidence_id ? { evidenceId: item.evidence_id } : {}),
+          ...(item.confirmer ? { confirmer: item.confirmer } : {}),
+          ...(item.basis ? { basis: item.basis } : {}),
         })),
         gaps: gaps.rows.map((item) => ({
           id: item.gap_id,
@@ -243,13 +280,16 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM agent_runs WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM hypothesis_confirmations WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problem_observations WHERE problem_id = ?', problemId);
+      await query(sql, 'DELETE FROM plan_tasks WHERE problem_id = ?', problemId);
       await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
       await query(
         sql,
-        'INSERT INTO problems (problem_id, summary, status) VALUES (?, ?, ?)',
+        'INSERT INTO problems (problem_id, summary, status, investigation_status, investigation_depth) VALUES (?, ?, ?, ?, ?)',
         problemId,
         state.summary,
         state.status,
+        state.investigation?.status || 'Running',
+        state.investigation?.depth || 0,
       );
       for (const ticketKey of state.tickets) {
         await query(
@@ -282,22 +322,23 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.summary,
           item.validationStatus,
         );
-        if (item.collectedAt || item.sourceLocator || item.permissionBasis) {
+        if (item.collectedAt || item.observedAt || item.sourceLocator || item.permissionBasis) {
           await query(
             sql,
-            'INSERT INTO evidence_provenance (problem_id, evidence_id, collected_at, source_locator, permission_basis) VALUES (?, ?, ?, ?, ?)',
+            'INSERT INTO evidence_provenance (problem_id, evidence_id, collected_at, source_locator, permission_basis, observed_at) VALUES (?, ?, ?, ?, ?, ?)',
             problemId,
             item.id,
             item.collectedAt ?? null,
             item.sourceLocator ?? null,
             item.permissionBasis ?? null,
+            item.observedAt ?? null,
           );
         }
       }
       for (const item of state.hypotheses) {
         await query(
           sql,
-          'INSERT INTO hypotheses (problem_id, hypothesis_id, title, status, likelihood, supporting, contradicting) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO hypotheses (problem_id, hypothesis_id, title, status, likelihood, supporting, contradicting, impact_scope, confidence, confidence_basis, confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           problemId,
           item.id,
           item.title,
@@ -305,6 +346,10 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.likelihood ?? null,
           item.supporting,
           item.contradicting ?? null,
+          item.impactScope ?? null,
+          item.confidence ?? null,
+          item.confidenceBasis ?? null,
+          item.confirmedAt ?? null,
         );
         if (item.confirmer) {
           await query(
@@ -340,13 +385,18 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       for (const plan of state.plans || []) {
         await query(
           sql,
-          'INSERT INTO resolution_plans (problem_id, plan_id, hypothesis_id, summary, validation_criteria, validation_status) VALUES (?, ?, ?, ?, ?, ?)',
+          'INSERT INTO resolution_plans (problem_id, plan_id, hypothesis_id, summary, validation_criteria, validation_status, risk, executor, rollback_plan, validation_method, plan_extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           problemId,
           plan.id,
           plan.hypothesisId,
           plan.summary,
           plan.validationCriteria,
           plan.validationStatus,
+          plan.risk || null,
+          plan.executor || null,
+          plan.rollback || null,
+          plan.validationMethod || null,
+          planExtraJson(plan),
         );
       }
       for (const action of state.actions || []) {
@@ -417,15 +467,38 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
           item.dependsOnTaskId,
         );
       }
+      for (const item of state.investigation?.tasks || []) {
+        await query(
+          sql,
+          'INSERT INTO plan_tasks (problem_id, task_id, task_type, gap_id, gap_kind, status, dependency_ids, retry_count, max_retries, priority, assigned_capability, lease_until, result_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          problemId,
+          item.id,
+          item.taskType,
+          item.gapId,
+          item.gapKind,
+          item.status,
+          (item.dependencyIds || []).join(','),
+          item.retryCount || 0,
+          item.maxRetries || 0,
+          item.priority || 0,
+          item.assignedCapability,
+          item.leaseUntil ?? null,
+          item.resultSummary ?? null,
+        );
+      }
       for (const item of state.relationships || []) {
         await query(
           sql,
-          'INSERT INTO problem_relationships (problem_id, relationship_id, relation, from_id, to_id) VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO problem_relationships (problem_id, relationship_id, relation, from_id, to_id, relation_status, evidence_id, confirmer, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           problemId,
           item.id,
           item.relation,
           item.fromId,
           item.toId,
+          item.status ?? null,
+          item.evidenceId ?? null,
+          item.confirmer ?? null,
+          item.basis ?? null,
         );
       }
       for (const item of state.gaps || []) {
@@ -540,4 +613,26 @@ function query(sql, statement, ...params) {
 
 function observationId(sequence) {
   return `OBS-${String(sequence).padStart(4, '0')}`;
+}
+
+function planExtraJson(plan) {
+  const extra = {};
+  for (const key of ['targetSystem', 'precondition', 'expectedResult', 'validationObservation']) {
+    if (plan[key]) {
+      extra[key] = plan[key];
+    }
+  }
+  return Object.keys(extra).length ? JSON.stringify(extra) : null;
+}
+
+function planExtra(raw) {
+  if (!raw) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
 }

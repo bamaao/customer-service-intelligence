@@ -1,7 +1,15 @@
+import { randomUUID } from 'node:crypto';
+
 import { auditRecord, authorize } from './access.js';
 import { permissionDenied } from './jiraClient.js';
 import {
+  closeProblem,
+  confirmCause,
   confirmHypothesis,
+  cancelInvestigationTask,
+  finishInvestigationTask,
+  planInvestigation,
+  prepareInvestigationRun,
   decideAction,
   finishAction,
   linkTicket,
@@ -11,10 +19,15 @@ import {
   recordDiagnostic,
   decideGapHit,
   recordEvidence,
+  recordRelationship,
   recordValidation,
+  rejectHypothesis,
   decideAgentHit,
   stageGapHits,
+  searchableGapIds,
+  refreshGaps,
   startAgentRun,
+  revertPublication,
   stageAction,
   submitKnowledgeReview,
   submitReview,
@@ -25,22 +38,26 @@ import { customerFromFacts, managementFromFacts, organizationsFromIssues, report
 import { customerServicePack, indexCatalog } from './domainPack.js';
 import { INCIDENT_INDEX_ID, prepareIncidentIndex, projectIncidentView } from './incidentView.js';
 import { createRetrievalIndex, documentsFromProblem, indexObjectKey, saveProblemIndexes } from './retrievalIndex.js';
-import { bugJql, buildLiveTicket, confluenceCql, loadLiveWorkspace, loadQueueFacts, QUEUE_LIST_JQL, similarJql } from './queue.js';
+import { bugJql, buildLiveTicket, confluenceCql, incidentJql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
+import { matchingOpenProblem } from './issueIntake.js';
 import { hideCodeChanges } from './ticketView.js';
 import {
   appendUpload,
   accessForLocators,
+  auditWiki,
   compileCorpus,
   documentsFromProblems,
+  documentsFromPublishedKnowledge,
   documentsFromRecordedChanges,
-  documentsFromRepositoryChanges,
   emptyKnowledge,
   expandLinks,
   graphHits,
   hybridSearch,
   inspectRaw,
   mergeScheduledSources,
+  normalizeConfluenceDocument,
   normalizeExternalDocument,
+  normalizeTextDocument,
   normalizeUpload,
   projectKnowledge,
   readWikiPage,
@@ -50,7 +67,8 @@ import {
 } from './wikiCorpus.js';
 import { acceptWriteBack, runQuery } from './wikiAgent.js';
 import { buildDerivedIndex } from './wikiIndex.js';
-import { knowledgeObjects } from './knowledgeFiles.js';
+import { FRONTEND_INVOKE_PAYLOAD_LIMIT, OBJECT_STORE_LIMIT, jsonByteLength, utf8ByteLength } from './uploadBudget.js';
+import { LINT_REPORT_KEY, knowledgeObjects, lintReport, rawFile, rawObjectKey } from './knowledgeFiles.js';
 
 export const SERVICE_KEY = 'csi';
 
@@ -74,12 +92,13 @@ export function createReadHandlers({
   vectorIndex,
   wikiIndex,
   bitbucket,
+  enqueueIngest,
 } = {}) {
   return {
     getServiceWorkspace: (request) =>
       readWorkspace(request?.context, { now, jira }),
     getTicketIntelligence: (request) =>
-      readTicket(request?.context, request?.payload, { now, jira }),
+      readTicket(request?.context, request?.payload, { now, jira, problemStore }),
     getProblemResolution: (request) =>
       readProblem(request?.context, request?.payload, { problemStore }),
     openProblem: (request) => changeProblem(request, 'open', { problemStore, objectStore }),
@@ -89,6 +108,14 @@ export function createReadHandlers({
     recordProblemEvidence: (request) => changeProblem(request, 'evidence', { problemStore, objectStore, now }),
     searchProblemGap: (request) =>
       searchProblemGap(request, { problemStore, objectStore, jira, bitbucket, model, embedder, vectorIndex, wikiIndex }),
+    searchOpenGaps: (request) =>
+      searchOpenGaps(request, { problemStore, objectStore, jira, bitbucket, model, embedder, vectorIndex, wikiIndex }),
+    advanceInvestigation: (request) =>
+      advanceInvestigation(request, { now, problemStore, objectStore, jira, bitbucket, model, embedder, vectorIndex, wikiIndex }),
+    cancelInvestigationTask: (request) => changeProblem(request, 'cancel-task', { problemStore, objectStore }),
+    rejectProblemHypothesis: (request) => changeProblem(request, 'reject', { problemStore, objectStore }),
+    confirmProblemCause: (request) => changeProblem(request, 'cause', { problemStore, objectStore }),
+    recordProblemRelationship: (request) => changeProblem(request, 'relationship', { problemStore, objectStore }),
     decideProblemGap: (request) => changeProblem(request, 'gap-decision', { problemStore, objectStore }),
     runAgent: (request) => runAgent(request, { problemStore, objectStore, jira, bitbucket, model, embedder, vectorIndex, wikiIndex }),
     decideAgentHit: (request) => changeProblem(request, 'agent-decision', { problemStore, objectStore }),
@@ -105,6 +132,7 @@ export function createReadHandlers({
         (state, payload) => stageAction(state, payload),
         actionWriter,
         jira,
+        { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now },
       ),
     decideProblemAction: (request) =>
       changeAction(
@@ -114,9 +142,11 @@ export function createReadHandlers({
         (state, payload) => decideAction(state, payload),
         actionWriter,
         jira,
+        { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now },
       ),
     submitProblemKnowledge: (request) =>
       changeProblem(request, 'knowledge', { problemStore, objectStore }),
+    closeProblem: (request) => changeProblem(request, 'close', { problemStore, objectStore }),
     getIncidentIntelligence: (request) =>
       readIncidents(request?.context, { jira, problemStore, objectStore }),
     getCustomer360: (request) =>
@@ -136,13 +166,31 @@ export function createReadHandlers({
       writeBackKnowledge(request, { jira, problemStore, objectStore, model, embedder }),
     compileKnowledge: (request) =>
       compileKnowledge(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now }),
+    lintKnowledge: (request) =>
+      lintKnowledge(request, { jira, problemStore, objectStore, model, now }),
+    setKnowledgeLintHour: (request) =>
+      setKnowledgeLintHour(request, { jira, problemStore, objectStore, model, now }),
     submitKnowledgeSource: (request) =>
-      submitKnowledgeSource(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now }),
+      submitKnowledgeSource(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now, enqueueIngest }),
+    addSavedKnowledge: (request) =>
+      addSavedKnowledge(request, { jira, problemStore, objectStore, model, embedder, now, enqueueIngest }),
+    previewConfluence: (request) =>
+      previewConfluence(request, { jira, problemStore, objectStore, model, embedder, now }),
+    fetchConfluencePage: (request) =>
+      fetchConfluencePage(request, { jira, problemStore, objectStore, model, embedder, now, enqueueIngest }),
+    deleteKnowledgeSource: (request) =>
+      deleteKnowledgeSource(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now }),
   };
 }
 
 const WIKI_CORPUS_KEY = 'csi-wiki-corpus';
 const WIKI_UPLOADS_KEY = 'csi-wiki-uploads';
+const WIKI_CONFLUENCE_RESTORE_KEY = 'csi-wiki-confluence-restore';
+const WIKI_LINT_KEY = 'csi-wiki-lint';
+const UPLOAD_ATTEMPTS = 8;
+const DEFAULT_LINT_HOUR = 2;
+const CONFLUENCE_LIST_LIMIT = 25;
+const DELETABLE_SOURCES = new Set(['upload', 'text', 'confluence', 'monitor', 'log', 'external']);
 
 async function runAgent(request, dependencies) {
   const decision = authorize(request?.context, 'jsm.queue');
@@ -173,6 +221,68 @@ async function runAgent(request, dependencies) {
   return finishProblemWrite(problemStore, objectStore, startAgentRun(existing, { hitsByGap }));
 }
 
+async function advanceInvestigation(request, dependencies) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
+  }
+  const { problemStore, objectStore } = dependencies;
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const existing = await problemStore.read(problemId);
+  if (!existing) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  const clock = Date.parse(typeof dependencies.now === 'function' ? dependencies.now() : dependencies.now);
+  let state = prepareInvestigationRun(planInvestigation(existing), { now: Number.isNaN(clock) ? 0 : clock });
+  const running = state.investigation.tasks.filter((task) => task.status === 'Running').map((task) => task.id);
+  for (const taskId of running) {
+    const task = state.investigation.tasks.find((item) => item.id === taskId);
+    try {
+      const hits = await collectGapHits(state, task.gapId, request.context, dependencies);
+      state = finishInvestigationTask(state, { taskId, hits });
+    } catch {
+      state = finishInvestigationTask(state, { taskId, failed: true });
+    }
+  }
+  return finishProblemWrite(problemStore, objectStore, state);
+}
+
+async function searchOpenGaps(request, dependencies) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
+  }
+  const { problemStore, objectStore } = dependencies;
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  if (!problemId) {
+    throw new Error('problem id is required');
+  }
+  const existing = await problemStore.read(problemId);
+  if (!existing) {
+    return { found: false, problemId, source: { kind: 'sql' } };
+  }
+  let state = refreshGaps(existing);
+  for (const gapId of searchableGapIds(state)) {
+    let hits = [];
+    try {
+      hits = await collectGapHits(state, gapId, request.context, dependencies);
+    } catch {
+      hits = [];
+    }
+    state = stageGapHits(state, { gapId, hits });
+  }
+  return finishProblemWrite(problemStore, objectStore, state);
+}
+
 async function searchProblemGap(request, dependencies) {
   const decision = authorize(request?.context, 'jsm.queue');
   if (!decision.allowed) {
@@ -190,7 +300,15 @@ async function searchProblemGap(request, dependencies) {
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
-  const hits = await collectGapHits(existing, request.payload?.gapId, request.context, dependencies);
+  let hits = [];
+  try {
+    hits = await collectGapHits(existing, request.payload?.gapId, request.context, dependencies);
+  } catch (error) {
+    if (error?.message === 'open gap was not found') {
+      throw error;
+    }
+    hits = [];
+  }
   return finishProblemWrite(problemStore, objectStore, stageGapHits(existing, { gapId: request.payload.gapId, hits }));
 }
 
@@ -204,11 +322,14 @@ async function collectGapHits(state, gapId, context, dependencies) {
       ? state.hypotheses.find((item) => item.id === gap.hypothesisId)?.title || state.summary || state.id
       : state.summary || state.id;
   if (gap.kind === 'check_known_bug') {
-    return jiraHits(dependencies.jira, bugJql(queryText), 'bug');
+    return jiraHits(dependencies.jira, bugJql(queryText, state.description), 'bug');
   }
-  if (gap.kind === 'link_ticket') {
+  if (gap.kind === 'check_incident') {
+    return jiraHits(dependencies.jira, incidentJql(queryText, state.description), 'incident');
+  }
+  if (gap.kind === 'link_ticket' || gap.kind === 'similar_ticket') {
     const key = state.tickets?.[0];
-    return jiraHits(dependencies.jira, key ? similarJql(key, queryText) : null, 'ticket');
+    return jiraHits(dependencies.jira, key ? similarJql(key, queryText, state.description) : null, 'ticket');
   }
   if (gap.kind === 'check_change' || gap.kind === 'check_deployment') {
     return codeHits(dependencies.bitbucket, state.tickets?.[0], gap.kind);
@@ -235,10 +356,14 @@ async function codeHits(bitbucket, issueKey, kind) {
   if (!issueKey || typeof bitbucket?.changes !== 'function') {
     return [];
   }
-  const found = await bitbucket.changes(issueKey);
-  return kind === 'check_change'
-    ? [...(found.pullRequests || []), ...(found.commits || [])]
-    : found.deployments || [];
+  try {
+    const found = await bitbucket.changes(issueKey);
+    return kind === 'check_change'
+      ? [...(found.pullRequests || []), ...(found.commits || [])]
+      : found.deployments || [];
+  } catch {
+    return [];
+  }
 }
 
 async function jiraHits(jira, jql, evidenceType) {
@@ -258,14 +383,14 @@ async function jiraHits(jira, jql, evidenceType) {
 async function readKnowledge(context, dependencies) {
   const decision = authorize(context, 'jsm.queue');
   if (!decision.allowed) {
-    return emptyKnowledge(decision.reason);
+    return withLintSchedule(emptyKnowledge(decision.reason), dependencies, null);
   }
   const corpus = await loadCorpus(dependencies.objectStore);
   if (!corpus) {
-    return emptyKnowledge('not_compiled');
+    return withPendingUploads(await withLintSchedule(emptyKnowledge('not_compiled'), dependencies, null), dependencies.objectStore);
   }
   const visible = await filterCorpus(corpus, context, dependencies.jira);
-  return projectKnowledge(visible);
+  return withPendingUploads(await withLintSchedule(projectKnowledge(visible), dependencies, corpus), dependencies.objectStore);
 }
 
 async function searchCompiledWiki(request, dependencies) {
@@ -327,12 +452,42 @@ async function writeBackKnowledge(request, dependencies) {
     }
   }
   const visible = await filterCorpus(corpus, request?.context, dependencies.jira);
-  return { ...projectKnowledge(visible), writeBackAccepted: Boolean(page) };
+  return { ...(await withLintSchedule(projectKnowledge(visible), dependencies, corpus)), writeBackAccepted: Boolean(page) };
 }
 
 async function compileKnowledge(request, dependencies) {
-  const compiled = await runCompile(request?.context, dependencies, { live: true, trigger: 'manual' });
+  const compiled = await runCompile(request?.context, dependencies, { live: false, trigger: 'manual' });
   return compiled.view;
+}
+
+async function lintKnowledge(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (!current.compiled) {
+    return { ...current, lintSkipped: 'not_compiled' };
+  }
+  const corpus = await loadCorpus(dependencies.objectStore);
+  await storeLintRun({
+    objectStore: dependencies.objectStore,
+    model: dependencies.model,
+    corpus,
+    now: dependencies.now,
+    trigger: 'manual',
+  });
+  return readKnowledge(request?.context, dependencies);
+}
+
+async function setKnowledgeLintHour(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (current.source?.reason === 'jsm_not_connected' || current.source?.reason === 'permission_denied') {
+    return current;
+  }
+  const hour = lintHour(request?.payload?.hour);
+  if (hour == null) {
+    return { ...current, lintHourRejected: true };
+  }
+  const record = await loadLintRecord(dependencies.objectStore);
+  await saveLintRecord(dependencies.objectStore, { ...record, hour });
+  return readKnowledge(request?.context, dependencies);
 }
 
 async function submitKnowledgeSource(request, dependencies) {
@@ -345,18 +500,421 @@ async function submitKnowledgeSource(request, dependencies) {
   }
   const at = dependencies.now();
   const kind = request?.payload?.kind;
-  const upload = request?.payload?.file
-    ? uploadFromFile(request.payload.file, at, kind)
-    : kind && kind !== 'upload'
-      ? normalizeExternalDocument({ kind, title: request?.payload?.title, text: request?.payload?.text, at })
-      : normalizeUpload({ title: request?.payload?.title, text: request?.payload?.text, at });
-  const existing = await loadUploads(dependencies.objectStore);
-  await dependencies.objectStore.put(WIKI_UPLOADS_KEY, JSON.stringify(appendUpload(existing, upload)));
-  const compiled = await runCompile(request?.context, dependencies, { live: true, trigger: 'manual' });
-  return compiled.view;
+  if (jsonByteLength(request?.payload) > FRONTEND_INVOKE_PAYLOAD_LIMIT) {
+    const current = await readKnowledge(request?.context, dependencies);
+    return { ...current, uploadRejected: 'payload_too_large' };
+  }
+  let upload;
+  try {
+    upload = request?.payload?.file
+      ? await uploadFromFile(request.payload.file, at, 'upload')
+      : kind === 'text'
+        ? normalizeTextDocument({ title: request?.payload?.title, text: request?.payload?.text, at })
+        : kind && kind !== 'upload'
+          ? normalizeExternalDocument({ kind, title: request?.payload?.title, text: request?.payload?.text, at })
+          : normalizeUpload({ title: request?.payload?.title, text: request?.payload?.text, at });
+  } catch (error) {
+    if (error?.code !== 'pdf_unreadable') {
+      throw error;
+    }
+    const current = await readKnowledge(request?.context, dependencies);
+    return { ...current, uploadRejected: 'pdf_unreadable' };
+  }
+  const committed = await commitUpload(dependencies.objectStore, upload);
+  if (committed.rejected) {
+    const current = await readKnowledge(request?.context, dependencies);
+    return { ...current, uploadRejected: committed.rejected };
+  }
+  await markUploadStatus(dependencies.objectStore, [upload.id], 'saved');
+  const file = rawFile(upload);
+  await dependencies.objectStore.put(file.key, file.body, 'text/markdown');
+  const current = await readKnowledge(request?.context, dependencies);
+  return { ...current, uploadAccepted: true };
 }
 
-export async function compileScheduledKnowledge({
+async function previewConfluence(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (current.source?.reason === 'jsm_not_connected' || current.source?.reason === 'permission_denied') {
+    return current;
+  }
+  const confluenceDecision = authorize(request?.context, 'confluence.search');
+  if (!confluenceDecision.allowed) {
+    return { ...current, confluenceRejected: 'permission', confluenceCandidates: [] };
+  }
+  const query = confluenceListCql(request?.payload?.query);
+  const start = Math.max(0, Math.floor(Number(request?.payload?.start) || 0));
+  let found;
+  try {
+    found = await listConfluencePages(dependencies.jira, query, start);
+  } catch {
+    return { ...current, confluenceRejected: 'unavailable', confluenceCandidates: [] };
+  }
+  const confluenceCandidates = (found.pages || [])
+    .filter((page) => page?.id && page?.title)
+    .slice(0, CONFLUENCE_LIST_LIMIT)
+    .map((page) => ({
+      id: String(page.id),
+      title: page.title,
+      ...(page.url ? { url: page.url } : {}),
+      ...(page.excerpt ? { excerpt: page.excerpt } : {}),
+    }));
+  return {
+    ...current,
+    confluenceCandidates,
+    confluenceQuery: String(request?.payload?.query || ''),
+    confluenceList: {
+      start: found.start,
+      limit: CONFLUENCE_LIST_LIMIT,
+      total: found.total,
+      hasMore: found.hasMore,
+    },
+  };
+}
+
+async function listConfluencePages(jira, query, start) {
+  if (typeof jira?.confluenceSearch === 'function') {
+    return jira.confluenceSearch(query, { limit: CONFLUENCE_LIST_LIMIT, start });
+  }
+  const pages = typeof jira?.confluence === 'function' ? await jira.confluence(query, CONFLUENCE_LIST_LIMIT) : [];
+  return { pages, start: 0, total: (pages || []).length, hasMore: false };
+}
+
+async function fetchConfluencePage(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (current.source?.reason === 'jsm_not_connected' || current.source?.reason === 'permission_denied') {
+    return current;
+  }
+  const confluenceDecision = authorize(request?.context, 'confluence.search');
+  if (!confluenceDecision.allowed) {
+    return { ...current, confluenceRejected: 'permission' };
+  }
+  const id = String(request?.payload?.id || '').trim();
+  if (!id || typeof dependencies.jira?.confluencePage !== 'function') {
+    return { ...current, confluenceRejected: 'unavailable' };
+  }
+  let page = null;
+  try {
+    page = await dependencies.jira.confluencePage(id);
+  } catch {
+    return { ...current, confluenceRejected: 'unavailable' };
+  }
+  if (!page) {
+    return { ...current, confluenceRejected: 'unavailable' };
+  }
+  let upload;
+  try {
+    upload = normalizeConfluenceDocument({
+      id,
+      title: page?.title,
+      text: page?.text,
+      url: page?.url,
+      at: dependencies.now(),
+    });
+  } catch {
+    return { ...current, confluenceRejected: 'empty' };
+  }
+  const committed = await saveKnownDocument(dependencies.objectStore, upload);
+  if (committed.rejected) {
+    return { ...current, uploadRejected: committed.rejected };
+  }
+  await markUploadStatus(dependencies.objectStore, [upload.id], 'saved');
+  const file = rawFile(upload);
+  await dependencies.objectStore.put(file.key, file.body, 'text/markdown');
+  const corpus = await loadCorpus(dependencies.objectStore);
+  const existing = (corpus?.raw || []).find((document) => document.id === upload.id);
+  if (existing && savedDocumentChanged(upload, existing)) {
+    await markUploadStatus(dependencies.objectStore, [upload.id], 'processing');
+    let queued = false;
+    try {
+      if (typeof dependencies.enqueueIngest !== 'function') {
+        throw new Error('queue unavailable');
+      }
+      await dependencies.enqueueIngest('confluence');
+      queued = true;
+    } catch {
+      await markUploadStatus(dependencies.objectStore, [upload.id], 'failed');
+    }
+    const saved = await readKnowledge(request?.context, dependencies);
+    return { ...saved, confluenceFetched: upload.id, confluenceAlreadyInLibrary: false, ingestQueued: queued };
+  }
+  const saved = await readKnowledge(request?.context, dependencies);
+  const waiting = (saved.savedDocuments || []).some((document) => document.id === upload.id);
+  return { ...saved, confluenceFetched: upload.id, confluenceAlreadyInLibrary: !waiting };
+}
+
+async function deleteKnowledgeSource(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (current.source?.reason === 'jsm_not_connected' || current.source?.reason === 'permission_denied') {
+    return current;
+  }
+  const id = String(request?.payload?.id || '').trim();
+  if (!id) {
+    return current;
+  }
+  const uploads = await loadUploads(dependencies.objectStore);
+  const corpus = await loadCorpus(dependencies.objectStore);
+  const upload = uploads.find((document) => document.id === id);
+  const raw = (corpus?.raw || []).find((document) => document.id === id);
+  if (!upload && !raw) {
+    return current;
+  }
+  if (upload?.status === 'processing') {
+    return { ...current, deleteRejected: 'processing' };
+  }
+  const source = upload?.source || raw?.source;
+  if (!DELETABLE_SOURCES.has(source)) {
+    return { ...current, deleteRejected: 'kept' };
+  }
+  await removeUpload(dependencies.objectStore, id);
+  const fileKey = rawObjectKey(upload || raw);
+  if (typeof dependencies.objectStore?.delete === 'function') {
+    await dependencies.objectStore.delete(fileKey);
+  }
+  if (!raw) {
+    const saved = await readKnowledge(request?.context, dependencies);
+    return { ...saved, sourceDeleted: id };
+  }
+  const compiled = await runCompile(request?.context, dependencies, { live: false, trigger: 'delete', omitIds: [id] });
+  return { ...compiled.view, sourceDeleted: id };
+}
+
+function confluenceListCql(query) {
+  const term = String(query || '')
+    .replace(/["\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  if (!term) {
+    return 'type = page order by lastmodified desc';
+  }
+  return `type = page AND title ~ "${term}" order by lastmodified desc`;
+}
+
+async function addSavedKnowledge(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (current.source?.reason === 'jsm_not_connected' || current.source?.reason === 'permission_denied') {
+    return current;
+  }
+  const corpus = await loadCorpus(dependencies.objectStore);
+  const present = new Map((corpus?.raw || []).filter((document) => document?.id).map((document) => [document.id, document]));
+  const uploads = await loadUploads(dependencies.objectStore);
+  const wanted = String(request?.payload?.id || '').trim();
+  const ids = uploads
+    .filter(
+      (document) =>
+        document?.id &&
+        document.status !== 'processing' &&
+        savedDocumentChanged(document, present.get(document.id)) &&
+        (!wanted || document.id === wanted),
+    )
+    .map((document) => document.id);
+  if (ids.length === 0) {
+    return { ...current, nothingToAdd: true };
+  }
+  const queued = await enqueueSource(dependencies);
+  await markUploadStatus(dependencies.objectStore, ids, queued ? 'processing' : 'failed');
+  const view = await readKnowledge(request?.context, dependencies);
+  return { ...view, ingestQueued: queued };
+}
+
+async function retryKnowledgeSource(request, dependencies) {
+  const current = await readKnowledge(request?.context, dependencies);
+  if (current.source?.reason === 'jsm_not_connected' || current.source?.reason === 'permission_denied') {
+    return current;
+  }
+  const id = request?.payload?.id;
+  const uploads = await loadUploads(dependencies.objectStore);
+  if (!uploads.some((document) => document.id === id)) {
+    return current;
+  }
+  const queued = await enqueueSource(dependencies);
+  await markUploadStatus(dependencies.objectStore, [id], queued ? 'processing' : 'failed');
+  return readKnowledge(request?.context, dependencies);
+}
+
+async function enqueueSource(dependencies) {
+  if (typeof dependencies.enqueueIngest !== 'function') {
+    return false;
+  }
+  try {
+    await dependencies.enqueueIngest();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function handleConfluencePageEvent({
+  event,
+  context,
+  objectStore,
+  problemStore,
+  jira,
+  enqueueIngest,
+  now = () => new Date().toISOString(),
+} = {}) {
+  const pageId = String(event?.content?.id || '').trim();
+  const documentId = pageId ? `confluence-${pageId}` : '';
+  const corpus = await loadCorpus(objectStore);
+  const uploads = await loadUploads(objectStore);
+  const restoreIds = await loadConfluenceRestore(objectStore);
+  const known =
+    Boolean(documentId) &&
+    ((corpus?.raw || []).some((document) => document.id === documentId) ||
+      uploads.some((document) => document.id === documentId) ||
+      restoreIds.includes(pageId));
+  if (!known) {
+    return { ignored: true };
+  }
+  if (event?.eventType === 'avi:confluence:trashed:page' || event?.eventType === 'avi:confluence:deleted:page') {
+    return removeConfluencePageFromLibrary({
+      pageId,
+      documentId,
+      context,
+      objectStore,
+      problemStore,
+      corpus,
+      uploads,
+      now,
+    });
+  }
+  if (event?.eventType === 'avi:confluence:updated:page') {
+    let page = null;
+    try {
+      page = typeof jira?.confluencePage === 'function' ? await jira.confluencePage(pageId) : null;
+    } catch {
+      return { ignored: false, kept: true };
+    }
+    if (!page) {
+      return { ignored: false, kept: true };
+    }
+    let upload;
+    try {
+      upload = normalizeConfluenceDocument({
+        id: pageId,
+        title: page?.title,
+        text: page?.text,
+        url: page?.url,
+        at: now(),
+      });
+    } catch {
+      return { ignored: false, kept: true };
+    }
+    const existing = (corpus?.raw || []).find((document) => document.id === documentId);
+    if (existing && !savedDocumentChanged(upload, existing)) {
+      return { ignored: false, unchanged: true };
+    }
+    if (existing && savedDocumentChanged(upload, existing)) {
+      const committed = await saveKnownDocument(objectStore, upload);
+      if (committed.rejected) {
+        return { ignored: false, kept: true };
+      }
+      await markUploadStatus(objectStore, [documentId], 'processing');
+      try {
+        if (typeof enqueueIngest !== 'function') {
+          throw new Error('queue unavailable');
+        }
+        await enqueueIngest('confluence');
+      } catch {
+        await markUploadStatus(objectStore, [documentId], 'failed');
+        return { queued: false };
+      }
+      return { queued: true };
+    }
+  }
+  if (event?.eventType === 'avi:confluence:restored:page') {
+    if (!restoreIds.includes(pageId)) {
+      return { ignored: true };
+    }
+    let page = null;
+    try {
+      page = typeof jira?.confluencePage === 'function' ? await jira.confluencePage(pageId) : null;
+    } catch {
+      return { ignored: false, kept: true };
+    }
+    if (!page) {
+      return { ignored: false, kept: true };
+    }
+    let upload;
+    try {
+      upload = normalizeConfluenceDocument({
+        id: pageId,
+        title: page?.title,
+        text: page?.text,
+        url: page?.url,
+        at: now(),
+      });
+    } catch {
+      return { ignored: false, kept: true };
+    }
+    const committed = await saveKnownDocument(objectStore, upload);
+    if (committed.rejected) {
+      return { ignored: false, kept: true };
+    }
+    await markUploadStatus(objectStore, [documentId], 'processing');
+    try {
+      if (typeof enqueueIngest !== 'function') {
+        throw new Error('queue unavailable');
+      }
+      await enqueueIngest('confluence');
+    } catch {
+      await markUploadStatus(objectStore, [documentId], 'failed');
+      return { queued: false };
+    }
+    return { queued: true };
+  }
+  return { ignored: false, documentId };
+}
+
+async function removeConfluencePageFromLibrary({
+  pageId,
+  documentId,
+  context,
+  objectStore,
+  problemStore,
+  corpus,
+  uploads,
+  now,
+}) {
+  const upload = uploads.find((document) => document.id === documentId);
+  if (upload?.status === 'processing') {
+    return { removed: false };
+  }
+  try {
+    await removeUpload(objectStore, documentId);
+    const raw = (corpus?.raw || []).find((document) => document.id === documentId);
+    const fileKey = rawObjectKey(upload || raw || { id: documentId });
+    if (typeof objectStore?.delete === 'function') {
+      await objectStore.delete(fileKey);
+    }
+    if (raw) {
+      await runCompile(context, { problemStore, objectStore, now }, { live: false, trigger: 'delete', omitIds: [documentId] });
+    }
+    const stored = await loadCorpus(objectStore);
+    if ((stored?.raw || []).some((document) => document.id === documentId)) {
+      return { removed: false };
+    }
+    await rememberConfluenceRestore(objectStore, pageId);
+    return { removed: true };
+  } catch {
+    return { removed: false };
+  }
+}
+
+async function loadConfluenceRestore(objectStore) {
+  const stored = await readJsonObject(objectStore, WIKI_CONFLUENCE_RESTORE_KEY);
+  return Array.isArray(stored?.pageIds) ? stored.pageIds.map((id) => String(id)) : [];
+}
+
+async function rememberConfluenceRestore(objectStore, pageId) {
+  const pageIds = await loadConfluenceRestore(objectStore);
+  if (!pageIds.includes(pageId)) {
+    pageIds.push(pageId);
+  }
+  await objectStore.put(WIKI_CONFLUENCE_RESTORE_KEY, JSON.stringify({ pageIds }));
+}
+
+export async function ingestQueuedKnowledge({
   context,
   problemStore,
   objectStore,
@@ -364,29 +922,113 @@ export async function compileScheduledKnowledge({
   vectorIndex,
   wikiIndex,
   model,
+  bitbucket,
+  enqueueIngest,
+  trigger = 'upload',
   now = () => new Date().toISOString(),
 }) {
-  const compiled = await runCompile(
-    context,
-    { problemStore, objectStore, embedder, vectorIndex, wikiIndex, model, now },
-    { live: false, trigger: 'schedule' },
-  );
-  return compiled.view;
+  const waiting = (await loadUploads(objectStore))
+    .filter((document) => document?.id && document.status === 'processing')
+    .map((document) => document.id);
+  try {
+    const compiled = await runCompile(
+      context,
+      { problemStore, objectStore, embedder, vectorIndex, wikiIndex, model, bitbucket, now },
+      { live: false, trigger },
+    );
+    const stored = await loadCorpus(objectStore);
+    const present = new Set((stored?.raw || []).map((document) => document.id));
+    await markUploadStatus(
+      objectStore,
+      waiting.filter((id) => present.has(id)),
+      'compiled',
+    );
+    await failUploadsStillWaiting(objectStore, waiting);
+    await dropRestoredConfluencePages(objectStore, stored);
+    await requeueChangedConfluenceSnapshots(objectStore, enqueueIngest);
+    return compiled.view;
+  } catch (error) {
+    await failUploadsStillWaiting(objectStore, waiting);
+    throw error;
+  }
 }
 
-async function runCompile(context, dependencies, { live, trigger }) {
+async function requeueChangedConfluenceSnapshots(objectStore, enqueueIngest) {
+  const corpus = await loadCorpus(objectStore);
+  const rawById = new Map((corpus?.raw || []).filter((document) => document?.id).map((document) => [document.id, document]));
+  const changed = (await loadUploads(objectStore)).filter(
+    (document) =>
+      String(document?.id || '').startsWith('confluence-') &&
+      document.status !== 'processing' &&
+      savedDocumentChanged(document, rawById.get(document.id)),
+  );
+  if (changed.length === 0) {
+    return;
+  }
+  await markUploadStatus(
+    objectStore,
+    changed.map((document) => document.id),
+    'processing',
+  );
+  if (typeof enqueueIngest === 'function') {
+    await enqueueIngest('confluence');
+  }
+}
+
+async function dropRestoredConfluencePages(objectStore, corpus) {
+  const pageIds = await loadConfluenceRestore(objectStore);
+  if (pageIds.length === 0) {
+    return;
+  }
+  const present = new Set((corpus?.raw || []).map((document) => document.id));
+  const remaining = pageIds.filter((pageId) => !present.has(`confluence-${pageId}`));
+  if (remaining.length !== pageIds.length) {
+    await objectStore.put(WIKI_CONFLUENCE_RESTORE_KEY, JSON.stringify({ pageIds: remaining }));
+  }
+}
+
+export async function runScheduledLint({
+  context,
+  objectStore,
+  model,
+  now = () => new Date().toISOString(),
+}) {
+  if (!authorize(context, 'jsm.queue').allowed) {
+    return { ran: false, reason: 'jsm_not_connected' };
+  }
+  const record = await loadLintRecord(objectStore);
+  const clock = utcClock(now());
+  if (clock.hour !== record.hour) {
+    return { ran: false, reason: 'hour' };
+  }
+  if (record.lastScheduledDate === clock.date) {
+    return { ran: false, reason: 'already' };
+  }
+  const corpus = await loadCorpus(objectStore);
+  if (!corpus) {
+    return { ran: false, reason: 'not_compiled' };
+  }
+  await storeLintRun({ objectStore, model, corpus, now, trigger: 'schedule', scheduledDate: clock.date });
+  return { ran: true };
+}
+
+async function runCompile(context, dependencies, { live, trigger, omitIds = [] }) {
   const decision = authorize(context, 'jsm.queue');
   if (!decision.allowed) {
-    return { corpus: null, view: emptyKnowledge(decision.reason) };
+    return { corpus: null, view: await withPendingUploads(await withLintSchedule(emptyKnowledge(decision.reason), dependencies, null), dependencies.objectStore) };
   }
-  const documents = await gatherWikiDocuments(context, dependencies, { live });
-  if (documents.length === 0) {
-    return { corpus: null, view: emptyKnowledge('no_corpus') };
-  }
+  const omitted = new Set(omitIds.filter(Boolean));
   const previous = await loadCorpus(dependencies.objectStore);
+  const previousRaw = (previous?.raw || []).filter((document) => !omitted.has(document.id));
+  const documents = sourcesReadyToCompile(await gatherWikiDocuments(context, dependencies), previousRaw).filter(
+    (document) => !omitted.has(document.id),
+  );
+  if (documents.length === 0 && omitted.size === 0) {
+    return { corpus: null, view: await withPendingUploads(await withLintSchedule(emptyKnowledge('no_corpus'), dependencies, null), dependencies.objectStore) };
+  }
   const merged = live
-    ? withStaleLiveDocuments(previous?.raw || [], documents)
-    : mergeScheduledSources(previous?.raw || [], documents);
+    ? withStaleLiveDocuments(previousRaw, documents)
+    : mergeScheduledSources(previousRaw, documents);
   const corpus = await compileCorpus(merged, {
     model: dependencies.model,
     embedder: dependencies.embedder,
@@ -396,15 +1038,194 @@ async function runCompile(context, dependencies, { live, trigger }) {
   });
   corpus.compiledAt = dependencies.now();
   corpus.trigger = trigger;
+  const published = await publishCorpus(corpus, merged, dependencies, previous, trigger);
+  await settleCompiledUploads(dependencies.objectStore, published);
+  const visible = await filterCorpus(published, context, dependencies.jira);
+  return {
+    corpus: published,
+    view: await withPendingUploads(await withLintSchedule(projectKnowledge(visible), dependencies, published), dependencies.objectStore),
+  };
+}
+
+async function settleCompiledUploads(objectStore, corpus) {
+  const present = new Set((corpus?.raw || []).map((document) => document.id).filter(Boolean));
+  const uploads = await loadUploads(objectStore);
+  await markUploadStatus(
+    objectStore,
+    uploads.filter((document) => document?.id && present.has(document.id)).map((document) => document.id),
+    'compiled',
+  );
+  await markUploadStatus(
+    objectStore,
+    uploads
+      .filter((document) => document?.id && document.status === 'processing' && !present.has(document.id))
+      .map((document) => document.id),
+    'failed',
+  );
+}
+
+async function publishCorpus(corpus, documents, dependencies, previous, trigger) {
+  const absorbed = await absorbUploads(documents, corpus, dependencies, trigger);
+  await storeCorpus(absorbed.corpus, dependencies, previous);
+  const caughtUp = await absorbUploads(absorbed.documents, absorbed.corpus, dependencies, trigger);
+  if (caughtUp.absorbed) {
+    await storeCorpus(caughtUp.corpus, dependencies, absorbed.corpus);
+    return caughtUp.corpus;
+  }
+  return absorbed.corpus;
+}
+
+async function absorbUploads(documents, corpus, dependencies, trigger) {
+  let nextDocuments = documents;
+  let nextCorpus = corpus;
+  let absorbed = false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const uploads = await loadUploads(dependencies.objectStore);
+    const known = new Set(nextDocuments.map((document) => document.id));
+    const missing = uploads.filter(
+      (document) => document?.id && !known.has(document.id) && document.status === 'processing',
+    );
+    if (missing.length === 0) {
+      return { documents: nextDocuments, corpus: nextCorpus, absorbed };
+    }
+    absorbed = true;
+    nextDocuments = [...nextDocuments, ...missing];
+    nextCorpus = await compileCorpus(nextDocuments, {
+      model: dependencies.model,
+      embedder: dependencies.embedder,
+      vectorIndex: dependencies.vectorIndex,
+      previous: nextCorpus,
+      at: dependencies.now(),
+    });
+    nextCorpus.compiledAt = dependencies.now();
+    nextCorpus.trigger = trigger;
+  }
+  return { documents: nextDocuments, corpus: nextCorpus, absorbed };
+}
+
+async function storeCorpus(corpus, dependencies, previous) {
+  corpus.revision = randomUUID();
+  const record = await loadLintRecord(dependencies.objectStore);
+  corpus.lint = { ...(corpus.lint || {}), findings: record.findings || [] };
   if (dependencies.wikiIndex) {
-    await dependencies.wikiIndex.replace(buildDerivedIndex(corpus.pages));
     corpus.indexes = { ...corpus.indexes, lexical: 'postings', linkTable: 'wiki_links' };
   }
-  if (typeof dependencies.objectStore?.put === 'function') {
+  const persisted = typeof dependencies.objectStore?.put === 'function';
+  if (persisted) {
     await persistKnowledge(dependencies.objectStore, corpus, previous);
   }
-  const visible = await filterCorpus(corpus, context, dependencies.jira);
-  return { corpus, view: projectKnowledge(visible) };
+  if (!dependencies.wikiIndex) {
+    return;
+  }
+  if (persisted) {
+    const stored = await loadCorpus(dependencies.objectStore);
+    if (stored?.revision !== corpus.revision) {
+      return;
+    }
+  }
+  try {
+    await dependencies.wikiIndex.replace(buildDerivedIndex(corpus.pages));
+  } catch {
+    // The corpus is already stored, so the page can still show the raw documents.
+  }
+}
+
+async function saveKnownDocument(objectStore, upload) {
+  for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+    const current = await loadUploadRecord(objectStore);
+    const documents = current.documents.some((document) => document.id === upload.id)
+      ? current.documents.map((document) => (document.id === upload.id ? upload : document))
+      : appendUpload(current.documents, upload);
+    const record = { generation: randomUUID(), documents };
+    const stored = JSON.stringify(record);
+    if (utf8ByteLength(stored) > OBJECT_STORE_LIMIT) {
+      return { rejected: 'object_too_large' };
+    }
+    await objectStore.put(WIKI_UPLOADS_KEY, stored);
+    const seen = await loadUploadRecord(objectStore);
+    const saved = seen.documents.find((document) => document.id === upload.id);
+    if (sameDocumentIds(seen.documents, documents) && saved?.text === upload.text) {
+      return { documents: seen.documents };
+    }
+  }
+  throw new Error('upload conflict');
+}
+
+async function commitUpload(objectStore, upload) {
+  for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+    const current = await loadUploadRecord(objectStore);
+    if (current.documents.some((document) => document.id === upload.id)) {
+      return { documents: current.documents };
+    }
+    const documents = appendUpload(current.documents, upload);
+    const record = { generation: randomUUID(), documents };
+    const stored = JSON.stringify(record);
+    if (utf8ByteLength(stored) > OBJECT_STORE_LIMIT) {
+      return { rejected: 'object_too_large' };
+    }
+    await objectStore.put(WIKI_UPLOADS_KEY, stored);
+    const seen = await loadUploadRecord(objectStore);
+    if (sameDocumentIds(seen.documents, documents)) {
+      return { documents: seen.documents };
+    }
+  }
+  throw new Error('upload conflict');
+}
+
+async function removeUpload(objectStore, id) {
+  for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+    const current = await loadUploadRecord(objectStore);
+    if (!current.documents.some((document) => document.id === id)) {
+      return;
+    }
+    const documents = current.documents.filter((document) => document.id !== id);
+    const record = { generation: randomUUID(), documents };
+    await objectStore.put(WIKI_UPLOADS_KEY, JSON.stringify(record));
+    const seen = await loadUploadRecord(objectStore);
+    if (!seen.documents.some((document) => document.id === id) && sameDocumentIds(seen.documents, documents)) {
+      return;
+    }
+  }
+  throw new Error('upload conflict');
+}
+
+function sameDocumentIds(documents, expected) {
+  const present = new Set(documents.map((document) => document.id));
+  return expected.every((document) => present.has(document.id));
+}
+
+async function markUploadStatus(objectStore, ids, status) {
+  const wanted = new Set(ids.filter(Boolean));
+  if (wanted.size === 0 || typeof objectStore?.put !== 'function') {
+    return;
+  }
+  for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+    const current = await loadUploadRecord(objectStore);
+    const documents = current.documents.map((document) =>
+      wanted.has(document.id) ? { ...document, status } : document,
+    );
+    const record = { generation: randomUUID(), documents };
+    await objectStore.put(WIKI_UPLOADS_KEY, JSON.stringify(record));
+    const seen = await loadUploadRecord(objectStore);
+    const covered = sameDocumentIds(seen.documents, documents);
+    const updated = [...wanted].every((id) => {
+      const document = seen.documents.find((item) => item.id === id);
+      return !document || document.status === status;
+    });
+    if (covered && updated) {
+      return;
+    }
+  }
+}
+
+async function failUploadsStillWaiting(objectStore, ids) {
+  const corpus = await loadCorpus(objectStore);
+  const present = new Set((corpus?.raw || []).map((document) => document.id));
+  await markUploadStatus(
+    objectStore,
+    ids.filter((id) => !present.has(id)),
+    'failed',
+  );
 }
 
 async function persistKnowledge(objectStore, corpus, previous) {
@@ -433,7 +1254,7 @@ async function expandIndexed(corpus, pageId, hops, wikiIndex) {
   return graphHits(corpus, rows.map((row) => row.pageId));
 }
 
-async function gatherWikiDocuments(context, { jira, problemStore, objectStore, bitbucket }, { live }) {
+async function gatherWikiDocuments(context, { problemStore, objectStore }) {
   const problems = [];
   if (typeof problemStore?.list === 'function') {
     const listed = await problemStore.list();
@@ -444,109 +1265,169 @@ async function gatherWikiDocuments(context, { jira, problemStore, objectStore, b
       }
     }
   }
-  const documents = [
+  return [
     ...documentsFromProblems(problems),
+    ...documentsFromPublishedKnowledge(problems),
     ...documentsFromRecordedChanges(problems),
     ...(await loadUploads(objectStore)),
   ];
-  if (!live) {
-    return documents;
-  }
-  documents.push(...(await jiraDocuments(jira)));
-  const confluenceDecision = authorize(context, 'confluence.search');
-  if (confluenceDecision.allowed) {
-    documents.push(...(await confluenceDocuments(jira)));
-  }
-  documents.push(...(await repositoryDocuments(bitbucket, documents)));
-  return documents;
 }
 
-async function repositoryDocuments(bitbucket, documents) {
-  if (typeof bitbucket?.changes !== 'function') {
-    return [];
-  }
-  const keys = [];
-  for (const document of documents) {
-    if (document.source === 'jira' && /^[A-Z][A-Z0-9]+-\d+$/i.test(document.id)) {
-      keys.push(document.id);
+function sourcesReadyToCompile(documents, previousRaw = []) {
+  const previousById = new Map((previousRaw || []).filter((item) => item?.id).map((item) => [item.id, item]));
+  return documents.flatMap((document) => {
+    if (!isQueuedUpload(document)) {
+      return [document];
     }
-    for (const key of String(document.text || '').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || []) {
-      keys.push(key);
+    if (document.status === 'processing') {
+      return [document];
     }
-  }
-  const found = [];
-  for (const key of [...new Set(keys)].slice(0, 3)) {
-    try {
-      found.push(...documentsFromRepositoryChanges(key, await bitbucket.changes(key)));
-    } catch {
-      continue;
-    }
-  }
-  return found;
+    const previous = previousById.get(document.id);
+    return previous ? [previous] : [];
+  });
 }
 
-async function jiraDocuments(jira) {
-  if (typeof jira?.issueDocuments !== 'function') {
+function isQueuedUpload(document) {
+  return DELETABLE_SOURCES.has(document?.source) || Boolean(document?.status);
+}
+
+function savedDocumentChanged(upload, existing) {
+  if (!existing) {
+    return true;
+  }
+  return String(existing.text || '') !== String(upload.text || '') || String(existing.title || '') !== String(upload.title || '');
+}
+
+async function withPendingUploads(view, objectStore) {
+  const uploads = await loadUploads(objectStore);
+  const corpus = await loadCorpus(objectStore);
+  const rawById = new Map((corpus?.raw || []).filter((item) => item?.id).map((item) => [item.id, item]));
+  const pending = uploads
+    .filter((document) => document?.id && savedDocumentChanged(document, rawById.get(document.id)))
+    .map((document) => ({
+      id: document.id,
+      title: document.title || document.id,
+      source: document.source || '',
+      locator: document.locator || document.id,
+      excerpt: String(document.text || '').replace(/\s+/g, ' ').slice(0, 240),
+      objectKey: rawObjectKey(document),
+      pending: true,
+      status: document.status === 'failed' || document.status === 'processing' ? document.status : 'saved',
+    }));
+  if (pending.length === 0) {
+    return { ...view, savedDocuments: [] };
+  }
+  return {
+    ...view,
+    savedDocuments: pending,
+    ingestPending: pending.some((document) => document.status === 'processing'),
+  };
+}
+
+async function withLintSchedule(view, dependencies, corpus) {
+  const record = await loadLintRecord(dependencies?.objectStore);
+  const stale = Boolean(record.lastAt && corpus?.revision && record.corpusRevision !== corpus.revision);
+  return {
+    ...view,
+    engine: {
+      ...(view.engine || {}),
+      lint: {
+        broken: view.engine?.lint?.broken ?? 0,
+        orphans: view.engine?.lint?.orphans ?? 0,
+        dangling: view.engine?.lint?.dangling ?? 0,
+        findings: visibleFindings(view, record.findings).slice(0, 5),
+      },
+    },
+    lintSchedule: {
+      hour: record.hour,
+      lastAt: record.lastAt,
+      lastTrigger: record.lastTrigger,
+      stale,
+    },
+  };
+}
+
+function visibleFindings(view, findings) {
+  const ids = new Set((view?.updates || []).map((item) => item.pageId).filter(Boolean));
+  if (ids.size === 0) {
     return [];
   }
-  try {
-    const issues = await jira.issueDocuments(QUEUE_LIST_JQL, 25);
-    return (issues || [])
-      .filter((issue) => issue?.key)
-      .map((issue) => ({
-        id: issue.key,
-        source: 'jira',
-        title: issue.summary || issue.key,
-        text: [issue.key, issue.summary, issue.description].filter(Boolean).join('\n'),
-        locator: issue.key,
-        typedEntities: [
-          ...(issue.organization?.id
-            ? [{ type: 'customer', id: String(issue.organization.id), title: issue.organization.name || String(issue.organization.id) }]
-            : []),
-          ...(issue.project ? [{ type: 'project', id: issue.project, title: issue.project }] : []),
-        ],
-      }));
-  } catch {
-    return [];
+  return (findings || [])
+    .map((finding) => ({
+      ...finding,
+      pageIds: (finding.pageIds || []).filter((pageId) => ids.has(pageId)),
+    }))
+    .filter((finding) => finding.pageIds.length > 0 && finding.note);
+}
+
+async function storeLintRun({ objectStore, model, corpus, now, trigger, scheduledDate }) {
+  const at = now();
+  const report = await auditWiki(corpus, model);
+  const latest = await loadLintRecord(objectStore);
+  await saveLintRecord(objectStore, {
+    ...latest,
+    lastAt: at,
+    lastDate: utcClock(at).date,
+    lastTrigger: trigger,
+    ...(scheduledDate ? { lastScheduledDate: scheduledDate } : {}),
+    corpusRevision: corpus?.revision || null,
+    findings: report.findings,
+  });
+  if (typeof objectStore?.put === 'function') {
+    await objectStore.put(
+      LINT_REPORT_KEY,
+      lintReport({ ...corpus, lint: { ...(corpus.lint || {}), findings: report.findings } }),
+      'text/markdown',
+    );
   }
 }
 
-async function confluenceDocuments(jira) {
-  if (typeof jira?.confluence !== 'function') {
-    return [];
+function emptyLintRecord() {
+  return {
+    hour: DEFAULT_LINT_HOUR,
+    lastAt: null,
+    lastDate: null,
+    lastScheduledDate: null,
+    lastTrigger: null,
+    corpusRevision: null,
+    findings: [],
+  };
+}
+
+function lintHour(value) {
+  const hour = Number(value);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+    return null;
   }
-  let pages = [];
-  try {
-    pages = await jira.confluence('type = page order by lastmodified desc', 25);
-  } catch {
-    return [];
+  return hour;
+}
+
+export function utcClock(iso) {
+  const date = new Date(iso);
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return {
+    hour: date.getUTCHours(),
+    date: `${date.getUTCFullYear()}-${month}-${day}`,
+  };
+}
+
+async function loadLintRecord(objectStore) {
+  const stored = await readJsonObject(objectStore, WIKI_LINT_KEY);
+  const hour = lintHour(stored?.hour);
+  return {
+    ...emptyLintRecord(),
+    ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}),
+    hour: hour == null ? DEFAULT_LINT_HOUR : hour,
+    findings: Array.isArray(stored?.findings) ? stored.findings : [],
+  };
+}
+
+async function saveLintRecord(objectStore, record) {
+  if (typeof objectStore?.put !== 'function') {
+    return;
   }
-  const documents = [];
-  for (const [index, page] of (pages || []).entries()) {
-    if (!page?.title) {
-      continue;
-    }
-    let text = page.excerpt || page.title;
-    if (page.id && typeof jira.confluencePage === 'function') {
-      try {
-        const full = await jira.confluencePage(page.id);
-        if (full?.text) {
-          text = full.text;
-        }
-      } catch {
-        text = page.excerpt || page.title;
-      }
-    }
-    documents.push({
-      id: page.id ? `confluence-${page.id}` : `confluence-${index + 1}`,
-      source: 'confluence',
-      title: page.title,
-      text,
-      locator: page.url || (page.id ? `confluence:${page.id}` : page.title),
-      ...(page.id ? { confluenceId: String(page.id) } : {}),
-    });
-  }
-  return documents;
+  await objectStore.put(WIKI_LINT_KEY, JSON.stringify(record));
 }
 
 async function loadCorpus(objectStore) {
@@ -554,8 +1435,18 @@ async function loadCorpus(objectStore) {
 }
 
 async function loadUploads(objectStore) {
+  return (await loadUploadRecord(objectStore)).documents;
+}
+
+async function loadUploadRecord(objectStore) {
   const stored = await readJsonObject(objectStore, WIKI_UPLOADS_KEY);
-  return Array.isArray(stored) ? stored : [];
+  if (Array.isArray(stored)) {
+    return { generation: '', documents: stored };
+  }
+  if (stored && Array.isArray(stored.documents)) {
+    return { generation: String(stored.generation || ''), documents: stored.documents };
+  }
+  return { generation: '', documents: [] };
 }
 
 async function readJsonObject(objectStore, key) {
@@ -659,7 +1550,7 @@ async function readWorkspace(context, { now, jira }) {
   if (!decision.allowed) {
     return emptyWorkspace(decision.reason, at, decision);
   }
-  if (typeof jira?.count !== 'function' || typeof jira?.search !== 'function') {
+  if (typeof jira?.count !== 'function' || (typeof jira?.search !== 'function' && typeof jira?.searchPage !== 'function')) {
     throw new Error('jira reader is not configured');
   }
   try {
@@ -675,7 +1566,7 @@ async function readWorkspace(context, { now, jira }) {
   }
 }
 
-async function readTicket(context, payload, { now, jira }) {
+async function readTicket(context, payload, { now, jira, problemStore }) {
   const ticketKey = payload?.ticketKey || '';
   const at = now();
   const issueDecision = authorize(context, 'jsm.queue');
@@ -735,24 +1626,68 @@ async function readTicket(context, payload, { now, jira }) {
   const similar = await collectedSearch({
     allowed: similarDecision.allowed,
     reason: similarDecision.reason,
-    query: similarJql(issue.key, issue.summary),
+    query: similarJql(issue.key, issue.summary, issue.description),
     read: (query) => jira.search(query, 5),
     action: 'read_similar_tickets',
+    at,
+  });
+  const bugs = await collectedSearch({
+    allowed: similarDecision.allowed,
+    reason: similarDecision.reason,
+    query: bugJql(issue.summary, issue.description),
+    read: (query) => jira.search(query, 5),
+    action: 'read_bugs',
+    at,
+  });
+  const incidents = await collectedSearch({
+    allowed: similarDecision.allowed,
+    reason: similarDecision.reason,
+    query: incidentJql(issue.summary, issue.description),
+    read: (query) => jira.search(query, 5),
+    action: 'read_incidents',
     at,
   });
   const pages = await collectedSearch({
     allowed: confluenceDecision.allowed,
     reason: confluenceDecision.reason,
-    query: confluenceCql(issue.summary),
+    query: confluenceCql(issue.summary, issue.description),
     read: (query) => jira.confluence(query, 5),
     action: 'read_confluence',
     at,
   });
-  return stamped(hideCodeChanges(buildLiveTicket({ issue, similar: similar.items, pages: pages.items })), { kind: 'jsm' }, [
+  const ticket = buildLiveTicket({
+    issue,
+    similar: similar.items,
+    bugs: bugs.items,
+    incidents: incidents.items,
+    pages: pages.items,
+  });
+  const problemId = await linkedProblemId(problemStore, issue.key);
+  if (problemId) {
+    ticket.ticket.problemId = problemId;
+  } else {
+    const candidateProblemId = await matchingOpenProblem(problemStore, issue);
+    if (candidateProblemId) {
+      ticket.ticket.candidateProblemId = candidateProblemId;
+    }
+  }
+  return stamped(hideCodeChanges(ticket), { kind: 'jsm' }, [
     auditRecord({ action: 'read_ticket', decision: { allowed: true }, at }),
     similar.audit,
+    bugs.audit,
+    incidents.audit,
     pages.audit,
   ]);
+}
+
+async function linkedProblemId(problemStore, ticketKey) {
+  if (typeof problemStore?.list !== 'function') {
+    return null;
+  }
+  const problems = await problemStore.list();
+  const matches = problems.filter((item) => (item.tickets || []).includes(ticketKey));
+  const linked = matches.find((item) => item.id !== `PRB-${ticketKey}`);
+  return (linked || matches[0])?.id || null;
 }
 
 async function collectedSearch({ allowed, reason, query, read, action, at }) {
@@ -1055,7 +1990,22 @@ async function readProblem(context, payload, { problemStore }) {
   const problemId = payload?.problemId || '';
   const decision = authorize(context, 'jsm.queue');
   if (!problemId) {
-    return unavailable('problem_id_required', { problemId });
+    if (!decision.allowed) {
+      return unavailable(decision.reason, { problemId });
+    }
+    const problems = await requireProblems(problemStore);
+    return {
+      found: false,
+      reason: 'problem_id_required',
+      source: { kind: 'sql' },
+      problems: problems
+        .map((item) => ({
+          id: item.id,
+          summary: item.summary || item.id,
+          status: item.status || '',
+        }))
+        .sort((left, right) => String(left.id).localeCompare(String(right.id))),
+    };
   }
   if (!decision.allowed) {
     return unavailable(decision.reason, { problemId });
@@ -1135,7 +2085,19 @@ function transition(kind, existing, payload, now) {
     });
   }
   if (kind === 'confirm') {
-    return confirmHypothesis(existing, payload);
+    return confirmHypothesis(existing, { ...payload, confirmedAt: payload.confirmedAt || now() });
+  }
+  if (kind === 'reject') {
+    return rejectHypothesis(existing, payload);
+  }
+  if (kind === 'cause') {
+    return confirmCause(existing, payload);
+  }
+  if (kind === 'relationship') {
+    return recordRelationship(existing, payload);
+  }
+  if (kind === 'cancel-task') {
+    return cancelInvestigationTask(existing, payload);
   }
   if (kind === 'hypothesis') {
     return proposeHypothesis(existing, payload);
@@ -1152,10 +2114,13 @@ function transition(kind, existing, payload, now) {
   if (kind === 'supply') {
     return supplyField(existing, payload);
   }
+  if (kind === 'close') {
+    return closeProblem(existing);
+  }
   return submitReview(existing);
 }
 
-async function changeAction(request, problemStore, objectStore, stage, actionWriter, jira) {
+async function changeAction(request, problemStore, objectStore, stage, actionWriter, jira, dependencies = {}) {
   const decision = authorize(request?.context, 'jsm.queue');
   if (!decision.allowed) {
     return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
@@ -1177,9 +2142,31 @@ async function changeAction(request, problemStore, objectStore, stage, actionWri
       return refusal;
     }
   }
+  const publishedBefore = new Set(
+    (existing.knowledge || []).filter((item) => item.status === 'Published').map((item) => item.id),
+  );
   const staged = stage(existing, request.payload);
   const next = staged.execute ? await performAction(staged, actionWriter) : staged.state;
-  return finishProblemWrite(problemStore, objectStore, next);
+  const saved = await finishProblemWrite(problemStore, objectStore, next);
+  const publishedNow = (saved.problem.knowledge || []).filter(
+    (item) => item.status === 'Published' && !publishedBefore.has(item.id),
+  );
+  if (publishedNow.length === 0 || typeof objectStore?.put !== 'function') {
+    return saved;
+  }
+  try {
+    const compiled = await runCompile(request.context, dependencies, { live: false, trigger: 'publish' });
+    if (!compiled.corpus) {
+      throw new Error('published knowledge was not indexed');
+    }
+    return saved;
+  } catch {
+    let reverted = next;
+    for (const item of publishedNow) {
+      reverted = revertPublication(reverted, item.id);
+    }
+    return finishProblemWrite(problemStore, objectStore, reverted);
+  }
 }
 
 async function performAction(staged, writer) {

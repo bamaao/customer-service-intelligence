@@ -6,10 +6,14 @@ import {
   OPEN_JQL,
   SLA_JQL,
   bugJql,
+  incidentJql,
   buildLiveTicket,
   confluenceCql,
+  searchTerms,
+  JIRA_SEARCH_MAX_RESULTS,
   loadLiveWorkspace,
   observeTicket,
+  WORKSPACE_ROWS_PER_PAGE,
   similarJql,
   workspaceFromCounts,
 } from './queue.js';
@@ -92,8 +96,32 @@ test('ticket text yields observations and not a conclusion', () => {
     { label: 'ticket.error', value: '504', basis: 'ticket.observedText' },
     { label: 'ticket.environment', value: 'production', basis: 'ticket.observedText' },
   ]);
-  assert.equal(bugJql('Pool exhaustion'), 'issuetype = Bug AND text ~ "Pool exhaustion" ORDER BY updated DESC');
+  assert.equal(bugJql('Pool exhaustion'), 'issuetype in (Bug, 缺陷) AND text ~ "Pool exhaustion" ORDER BY updated DESC');
   assert.equal(bugJql('a'), null);
+  assert.equal(
+    incidentJql('API timeout'),
+    'issuetype in (Incident, "[System] Incident") AND text ~ "API timeout" ORDER BY updated DESC',
+  );
+  assert.equal(incidentJql('a'), null);
+});
+
+test('order 504 searches keep version and error and ignore the customer name', () => {
+  const contoso = '订单API 升级到 3.2.1 后，Contoso 订单提交返回 504';
+  const northwind = '订单API 升级到 3.2.1 后，订单提交出现 504，订单失败';
+
+  assert.deepEqual(searchTerms(contoso), ['订单API', '3.2.1', '504']);
+  assert.equal(
+    similarJql('ITS-6268', contoso),
+    'text ~ "订单API 3.2.1 504" AND key != ITS-6268 ORDER BY updated DESC',
+  );
+  assert.equal(
+    bugJql(northwind),
+    'issuetype in (Bug, 缺陷) AND text ~ "订单API 3.2.1 504" ORDER BY updated DESC',
+  );
+  assert.equal(
+    incidentJql(northwind),
+    'issuetype in (Incident, "[System] Incident") AND text ~ "订单API 3.2.1 504" ORDER BY updated DESC',
+  );
 });
 
 test('sla field errors are omitted and other queue errors propagate', async () => {
@@ -129,4 +157,36 @@ test('sla field errors are omitted and other queue errors propagate', async () =
     search: async () => [],
   };
   await assert.rejects(loadLiveWorkspace(forbidden), (error) => error.status === 403);
+});
+
+test('the workspace keeps every search page for the numbered table', async () => {
+  const seen = [];
+  const jira = {
+    count: async () => 80,
+    searchPage: async (_jql, options) => {
+      seen.push(options);
+      if (!options.nextPageToken) {
+        return {
+          issues: [{ key: 'SD-1', summary: 'First', priority: 'High', status: 'Open' }],
+          nextPageToken: 'cursor-2',
+          isLast: false,
+        };
+      }
+      return {
+        issues: [{ key: 'SD-21', summary: 'Later', priority: 'Medium', status: 'Open' }],
+        nextPageToken: null,
+        isLast: true,
+      };
+    },
+  };
+
+  const workspace = await loadLiveWorkspace(jira);
+
+  assert.equal(WORKSPACE_ROWS_PER_PAGE, 20);
+  assert.equal(JIRA_SEARCH_MAX_RESULTS, 5000);
+  assert.equal(seen[0].maxResults, 5000);
+  assert.equal(seen[0].nextPageToken, undefined);
+  assert.equal(seen[1].nextPageToken, 'cursor-2');
+  assert.deepEqual(workspace.tickets.map((ticket) => ticket.key), ['SD-1', 'SD-21']);
+  assert.equal(workspace.page, undefined);
 });

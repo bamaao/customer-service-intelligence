@@ -143,8 +143,11 @@ test('solution criteria and evidence links are stored with the hypothesis', asyn
     hypothesisId: 'HYP-0001',
     summary: 'Restore the limit',
     validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+    risk: 'Raising the limit can increase latency',
+    executor: 'engineering',
+    rollback: 'Restore the previous limit',
   });
-  state = recordValidation(state, { planId: 'PLN-0001', result: 'Passed' });
+  state = recordValidation(state, { planId: 'PLN-0001', result: 'Passed', method: 'support_confirmation' });
   const sql = scriptedSql([]);
   await createSqlProblemStore(sql, async () => {}).save(state);
 
@@ -156,8 +159,12 @@ test('solution criteria and evidence links are stored with the hypothesis', asyn
   const gap = sql.calls.find((call) => call.query.startsWith('INSERT INTO investigation_gaps'));
   assert.equal(plan.params[4], 'Timeout rate stays under 1% for 30 minutes');
   assert.equal(plan.params[5], 'Passed');
+  assert.equal(plan.params[6], 'Raising the limit can increase latency');
+  assert.equal(plan.params[7], 'engineering');
+  assert.equal(plan.params[8], 'Restore the previous limit');
+  assert.equal(plan.params[9], 'support_confirmation');
   assert.deepEqual(link.params.slice(1), ['HYP-0001', 'EV-0001', 'supporting']);
-  assert.equal(hypothesis.params[3], 'Proposed');
+  assert.equal(hypothesis.params[3], 'Supported');
   assert.equal(state.status, 'Investigation');
   assert.equal(provenance, undefined);
   assert.equal(relationship.params[2], 'correlation');

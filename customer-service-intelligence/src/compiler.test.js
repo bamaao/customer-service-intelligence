@@ -69,6 +69,8 @@ test('compiler rejects a non-ok response and unusable json', async () => {
 test('the app entry wires the compiler into compile and search', async () => {
   const source = await readFile(path.join(root, 'index.js'), 'utf8');
   assert.match(source, /createCompilerClient\(\{ fetch, env: process\.env \}\)/);
-  assert.match(source, /onKnowledgeSchedule[\s\S]*model/);
+  assert.match(source, /onKnowledgeLint[\s\S]*model/);
+  assert.match(source, /onWikiIngest[\s\S]*model/);
+  assert.match(source, /enqueueIngest: enqueueWikiIngest/);
   assert.match(source, /createReadHandlers\(\{[\s\S]*model/);
 });

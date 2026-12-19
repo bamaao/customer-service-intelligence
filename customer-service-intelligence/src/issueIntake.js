@@ -1,5 +1,5 @@
 import { openProblem } from './investigationState.js';
-import { adfToText } from './queue.js';
+import { adfToText, observeTicket } from './queue.js';
 
 const KEY_PATTERN = /^[A-Z][A-Z0-9]+-\d+$/i;
 
@@ -14,7 +14,7 @@ export function intakeIssue(event) {
     ticketKey: key,
     summary: String(fields.summary ?? ''),
     description: descriptionText(fields.description),
-    context: organizationContext(fields.organization),
+    context: organizationContext(fields.organization || fields.customfield_10002),
   };
 }
 
@@ -43,7 +43,45 @@ export async function recordIntake(store, event) {
     return { accepted: false, reason: 'no_issue' };
   }
   const existing = await store.read(intake.problemId);
-  const next = openProblem(existing, intake);
+  if (existing) {
+    const next = openProblem(existing, intake);
+    await store.save(next);
+    return { accepted: true, problemId: intake.problemId };
+  }
+  const candidateProblemId = await matchingOpenProblem(store, intake);
+  if (candidateProblemId) {
+    return { accepted: true, problemId: null, candidateProblemId, reason: 'awaiting_link' };
+  }
+  const next = openProblem(null, intake);
   await store.save(next);
   return { accepted: true, problemId: intake.problemId };
+}
+
+export async function matchingOpenProblem(store, { summary = '', description = '' } = {}) {
+  const observed = observeTicket({ summary, description });
+  const version = observed.find((item) => item.label === 'ticket.version')?.value;
+  const error = observed.find((item) => item.label === 'ticket.error')?.value;
+  if (!version || !error || typeof store?.list !== 'function') {
+    return null;
+  }
+  const listed = await store.list();
+  for (const item of listed) {
+    if (item.status === 'Closed' || item.status === 'Resolved') {
+      continue;
+    }
+    const state = Array.isArray(item.understanding) ? item : await store.read(item.id);
+    if (!state) {
+      continue;
+    }
+    const sameVersion = (state.understanding || []).some(
+      (entry) => entry.label === 'ticket.version' && entry.value === version,
+    );
+    const sameError = (state.understanding || []).some(
+      (entry) => entry.label === 'ticket.error' && entry.value === error,
+    );
+    if (sameVersion && sameError) {
+      return state.id;
+    }
+  }
+  return null;
 }

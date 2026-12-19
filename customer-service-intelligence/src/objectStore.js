@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto';
 
+export function resolveObjectStoreClient(loaded) {
+  const candidates = [loaded, loaded?.default, loaded?.objectStore, loaded?.default?.default, loaded?.default?.objectStore];
+  return candidates.find(
+    (item) => typeof item?.createUploadUrl === 'function' && typeof item?.createDownloadUrl === 'function',
+  );
+}
+
 async function forgeClient(client) {
   if (client) {
     return client;
   }
-  const loaded = await import('@forge/object-store');
-  return loaded.default;
+  const resolved = resolveObjectStoreClient(await import('@forge/object-store'));
+  if (!resolved) {
+    throw new Error('object store client is not available');
+  }
+  return resolved;
 }
 
 export function createForgeObjectStore(client, fetchImpl = globalThis.fetch) {

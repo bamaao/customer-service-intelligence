@@ -18,34 +18,29 @@ const ENTITY_TYPES = new Set([
   'knowledge',
 ]);
 const FINDING_KINDS = new Set(['stale', 'conflict', 'overlap']);
-const INGEST_LIMIT = 4;
-const TEXT_LIMIT = 1200;
 const QUERY_STEPS = 3;
 
-export function clipDocuments(documents = []) {
-  return documents
-    .filter((document) => document?.id && !document.stale)
-    .slice(0, INGEST_LIMIT)
-    .map((document) => ({
-      id: document.id,
-      source: document.source,
-      title: document.title || document.id,
-      locator: document.locator || document.id,
-      text: String(document.text || '').slice(0, TEXT_LIMIT),
-      evidence: (document.evidence || []).slice(0, 8).map((item) => ({
-        id: item.sourceObjectId || item.id || '',
-        summary: String(item.summary || '').slice(0, 240),
-      })),
-      hypotheses: (document.hypotheses || []).slice(0, 6).map((item) => ({
-        title: item.title || '',
-        status: item.status === 'Confirmed' ? 'Confirmed' : 'unconfirmed',
-      })),
-    }));
+export function ingestDocument(document) {
+  return {
+    id: document.id,
+    source: document.source,
+    title: document.title || document.id,
+    locator: document.locator || document.id,
+    text: String(document.text || ''),
+    evidence: (document.evidence || []).map((item) => ({
+      id: item.sourceObjectId || item.id || '',
+      summary: String(item.summary || ''),
+    })),
+    hypotheses: (document.hypotheses || []).map((item) => ({
+      title: item.title || '',
+      status: item.status === 'Confirmed' ? 'Confirmed' : 'unconfirmed',
+    })),
+  };
 }
 
 export function applyIngest(pages, documents = [], proposal) {
   const byId = new Map(documents.filter((document) => document?.id && !document.stale).map((document) => [document.id, document]));
-  const revisions = Array.isArray(proposal?.revisions) ? proposal.revisions.slice(0, INGEST_LIMIT) : [];
+  const revisions = Array.isArray(proposal?.revisions) ? proposal.revisions : [];
   const entries = [];
   for (const revision of revisions) {
     const document = byId.get(revision?.documentId);
@@ -57,13 +52,13 @@ export function applyIngest(pages, documents = [], proposal) {
     if (applySynthesis(pages, document, revision?.synthesis, locator)) {
       pageIds.push(`syntheses/${document.id}`);
     }
-    for (const entity of Array.isArray(revision?.entities) ? revision.entities.slice(0, 8) : []) {
+    for (const entity of Array.isArray(revision?.entities) ? revision.entities : []) {
       const pageId = applyEntity(pages, document, entity, locator);
       if (pageId) {
         pageIds.push(pageId);
       }
     }
-    for (const claim of Array.isArray(revision?.claims) ? revision.claims.slice(0, 8) : []) {
+    for (const claim of Array.isArray(revision?.claims) ? revision.claims : []) {
       const pageId = applyClaim(pages, document, claim, locator);
       if (pageId) {
         pageIds.push(pageId);

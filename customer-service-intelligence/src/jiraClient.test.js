@@ -56,7 +56,7 @@ test('jira client reads queue counts, issues, and confluence as the user', async
   });
 
   assert.equal(await client.count('projectType = service_desk'), 7);
-  const issues = await client.search('projectType = service_desk', 10);
+  const issues = await client.search('projectType = service_desk', 50);
   assert.equal(issues[0].key, 'SD-3');
   assert.equal(issues[0].priority, 'High');
   const issue = await client.issue('SD-3');
@@ -67,7 +67,32 @@ test('jira client reads queue counts, issues, and confluence as the user', async
   assert.deepEqual(pages, [{ title: 'Sign-in runbook' }]);
   assert.equal(calls[0].options.method, 'POST');
   assert.match(calls[1].url, /jql=projectType = service_desk/);
+  assert.match(calls[1].url, /fields=summary,priority,status,reporter,project,customfield_10002/);
+  assert.match(calls[2].url, /fields=summary,description,priority,status,issuetype,project,reporter,customfield_10002/);
   assert.match(calls[3].url, /\/wiki\/rest\/api\/search\?cql=/);
+});
+
+test('search page keeps the continuation token until the last page', async () => {
+  const calls = [];
+  const client = createJiraClient({
+    route,
+    requestJira: async (url) => {
+      calls.push(String(url));
+      return response(200, {
+        isLast: false,
+        nextPageToken: 'cursor-2',
+        issues: [{ key: 'SD-51', fields: { summary: 'Later', priority: { name: 'Medium' }, status: { name: 'Open' } } }],
+      });
+    },
+  });
+
+  const page = await client.searchPage('projectType = service_desk', { maxResults: 50, nextPageToken: 'cursor-1' });
+
+  assert.match(calls[0], /nextPageToken=cursor-1/);
+  assert.match(calls[0], /maxResults=50/);
+  assert.match(calls[0], /fields=summary,priority,status,reporter,project,customfield_10002/);
+  assert.equal(page.issues[0].key, 'SD-51');
+  assert.deepEqual({ nextPageToken: page.nextPageToken, isLast: page.isLast }, { nextPageToken: 'cursor-2', isLast: false });
 });
 
 test('issue documents and confluence page bodies are plain text', async () => {
@@ -150,7 +175,9 @@ test('writes a bug link, a ticket comment, a transition, and a confluence draft'
   assert.equal((await client.transition('SD-1', 'Done')).id, '31');
   assert.equal((await client.createDraft({ spaceKey: 'SUP', title: 'Runbook' })).id, '99');
   assert.equal(calls[0].url, '/rest/api/3/issueLink');
+  assert.match(calls[1].url, /\/rest\/servicedeskapi\/request\/SD-1\/comment$/);
   assert.match(calls[1].body, /Internal note/);
+  assert.match(calls[1].body, /"public":false/);
   assert.match(calls[2].url, /\/rest\/servicedeskapi\/request\/SD-1\/comment$/);
   assert.match(calls[2].body, /"public":true/);
   assert.match(calls[2].body, /We are investigating/);
@@ -176,6 +203,37 @@ test('document text is flattened and a reporter is kept when present', () => {
     }).organization,
     { id: 'org-1', name: 'Northwind' },
   );
+  assert.deepEqual(
+    normalizeIssue({
+      key: 'ITS-6267',
+      fields: { customfield_10002: [{ id: 4, name: 'Northwind' }] },
+    }).organization,
+    { id: '4', name: 'Northwind' },
+  );
+});
+
+test('a confluence page falls back to the v2 body when the classic read is empty', async () => {
+  const calls = [];
+  const client = createJiraClient({
+    route,
+    requestConfluence: async (url) => {
+      calls.push(String(url));
+      if (String(url).includes('/wiki/api/v2/pages/')) {
+        return response(200, {
+          id: '5603329',
+          title: '订单 API 504 排查',
+          body: { storage: { value: '<p>先核对 3.2.1 的连接池。</p>' } },
+        });
+      }
+      return response(404, {});
+    },
+  });
+
+  const page = await client.confluencePage('5603329');
+  assert.equal(page.title, '订单 API 504 排查');
+  assert.equal(page.text, '先核对 3.2.1 的连接池。');
+  assert.match(calls[0], /\/wiki\/rest\/api\/content\/5603329\?expand=body.storage/);
+  assert.match(calls[1], /\/wiki\/api\/v2\/pages\/5603329\?body-format=storage/);
 });
 
 test('creating a bug posts one issue and returns its key', async () => {

@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
-import { acceptFindings, applyIngest, clipDocuments, structuralLint } from './wikiAgent.js';
+import { getDocumentProxy } from 'unpdf';
+import { OPS } from 'unpdf/pdfjs';
+import { acceptFindings, applyIngest, ingestDocument, structuralLint } from './wikiAgent.js';
+import { rawObjectKey } from './knowledgeFiles.js';
 import { vectorPointId } from './vectorize.js';
 import { indexedText, indexTokens } from './wikiIndex.js';
 
 const K1 = 1.2;
 const B = 0.75;
 const RRF_K = 60;
-const UPLOAD_LIMIT = 20000;
 const RELATION_TYPES = new Set(['reported_as', 'correlation', 'references']);
 const EVIDENCE_ENTITY = {
   bug: 'bug',
@@ -48,6 +50,26 @@ const CONCEPT_PATTERNS = [
   ['change', /(?:变更|Change)\s*[:：]\s*([^\s，。,;；]+)/giu],
   ['commit', /(?:提交|Commit)\s*[:：]\s*([0-9a-f]{7,40})/giu],
 ];
+
+export function documentsFromPublishedKnowledge(problems = []) {
+  const documents = [];
+  for (const problem of problems || []) {
+    for (const item of problem?.knowledge || []) {
+      const body = String(item?.body || '').trim();
+      if (item?.status !== 'Published' || !item?.id || !body) {
+        continue;
+      }
+      documents.push({
+        id: `${problem.id}-${item.id}`,
+        source: 'published_knowledge',
+        title: item.title || item.id,
+        text: body,
+        locator: `${problem.id}:${item.id}`,
+      });
+    }
+  }
+  return documents;
+}
 
 export function documentsFromProblems(problems = []) {
   return problems
@@ -120,6 +142,29 @@ export function normalizeUpload({ title, text, at }) {
   return normalizeSourceDocument({ kind: 'upload', title, text, at });
 }
 
+export function normalizeTextDocument({ title, text, at }) {
+  return normalizeSourceDocument({ kind: 'text', title, text, at });
+}
+
+export function normalizeConfluenceDocument({ id, title, text, url, at }) {
+  const pageId = String(id ?? '').trim();
+  const titleText = String(title ?? '').trim();
+  const body = String(text ?? '').trim();
+  if (!pageId || !titleText || !body) {
+    throw uploadError('confluence page requires an id, title, and text', 'confluence_required');
+  }
+  return {
+    id: `confluence-${pageId}`,
+    source: 'confluence',
+    title: titleText,
+    text: body,
+    locator: String(url || '').trim() || `confluence:${pageId}`,
+    confluenceId: pageId,
+    uploadedAt: String(at ?? ''),
+    status: 'saved',
+  };
+}
+
 export function normalizeExternalDocument({ kind, title, text, at }) {
   if (!EXTERNAL_KINDS.has(kind)) {
     throw uploadError('external source kind is not supported', 'upload_kind');
@@ -156,19 +201,16 @@ export function documentsFromRepositoryChanges(issueKey, changes = {}) {
   return documents;
 }
 
-export function uploadFromFile(file, at, kind = 'upload') {
+export async function uploadFromFile(file, at, kind = 'upload') {
   const name = String(file?.name ?? '');
   const type = String(file?.type ?? '');
-  const textual = type.startsWith('text/') || /\.(txt|md|csv|log)$/i.test(name);
-  if (!textual) {
+  const pdf = type === 'application/pdf' || /\.pdf$/i.test(name);
+  const body = pdf ? await pdfText(fileBytes(file?.data)) : decodeFileData(file?.data).trim();
+  if (!pdf && !(type.startsWith('text/') || /\.(txt|md|csv|log)$/i.test(name))) {
     throw uploadError('upload file must be text', 'upload_file_type');
   }
-  const body = decodeFileData(file?.data).trim();
   if (!body) {
-    throw uploadError('upload requires a title and text', 'upload_required');
-  }
-  if (body.length > UPLOAD_LIMIT) {
-    throw uploadError('upload text is too long', 'upload_too_long');
+    throw uploadError(pdf ? 'pdf_unreadable' : 'upload requires a title and text', pdf ? 'pdf_unreadable' : 'upload_required');
   }
   const title = name.replace(/\.[^.]+$/, '') || name;
   return uploadDocument(title, body, at, kind);
@@ -276,12 +318,18 @@ export async function compileCorpus(documents = [], { model, embedder, vectorInd
   }
   let ingestLog = [];
   if (useIngest) {
-    const clipped = clipDocuments(documents.filter((document) => changedIds.has(document.id)));
-    if (clipped.length > 0) {
+    for (const document of documents) {
+      if (!changedIds.has(document.id) || document.stale) {
+        continue;
+      }
       try {
-        ingestLog = applyIngest(pages, documents, await model.ingest({ documents: clipped }));
+        const proposal = await model.ingest({
+          document: ingestDocument(document),
+          related: await relatedWikiPages(document, pages),
+        });
+        ingestLog.push(...applyIngest(pages, [document], proposal));
       } catch {
-        ingestLog = [];
+        continue;
       }
     }
   }
@@ -302,25 +350,6 @@ export async function compileCorpus(documents = [], { model, embedder, vectorInd
   const compiledPages = [...contentPages, indexPage(listed), logPage(log)];
   const dense = compiledPages.some((page) => page.vectorKind === 'dense');
   const structural = structuralLint({ raw, pages: compiledPages });
-  let findings = [];
-  if (typeof model?.audit === 'function') {
-    try {
-      const proposal = await model.audit({
-        pages: compiledPages
-          .filter((page) => page.status !== 'knowledge.pageStale' && !isCatalog(page.pageId))
-          .slice(0, 6)
-          .map((page) => ({
-            pageId: page.pageId,
-            title: page.title,
-            status: page.status,
-            body: String(page.body || '').slice(0, 800),
-          })),
-      });
-      findings = acceptFindings(compiledPages, proposal);
-    } catch {
-      findings = [];
-    }
-  }
   return {
     raw,
     pages: compiledPages,
@@ -330,7 +359,7 @@ export async function compileCorpus(documents = [], { model, embedder, vectorInd
       model: model?.id || null,
       ingest: compiledPages.some((page) => page.distillation === 'model') ? 'model' : 'rules',
     },
-    lint: { structural, findings },
+    lint: { structural, findings: [] },
     indexes: {
       bm25: true,
       tfidf: true,
@@ -341,6 +370,30 @@ export async function compileCorpus(documents = [], { model, embedder, vectorInd
       ...(useVectorStore && compiledPages.some((page) => page.vectorId) ? { vectorStore: 'vectorize' } : {}),
     },
   };
+}
+
+export async function auditWiki(corpus, model) {
+  const pages = corpus?.pages || [];
+  const structural = structuralLint({ raw: corpus?.raw || [], pages });
+  if (typeof model?.audit !== 'function') {
+    return { structural, findings: [] };
+  }
+  try {
+    const proposal = await model.audit({
+      pages: pages
+        .filter((page) => page.status !== 'knowledge.pageStale' && !isCatalog(page.pageId))
+        .slice(0, 6)
+        .map((page) => ({
+          pageId: page.pageId,
+          title: page.title,
+          status: page.status,
+          body: String(page.body || '').slice(0, 800),
+        })),
+    });
+    return { structural, findings: acceptFindings(pages, proposal) };
+  } catch {
+    return { structural, findings: [] };
+  }
 }
 
 export function restrictCorpus(corpus, hiddenAccess = new Set()) {
@@ -399,6 +452,17 @@ export function rerankHits(query, hits = []) {
         right.bonus - left.bonus || (Number(right.hit.score) || 0) - (Number(left.hit.score) || 0) || left.index - right.index,
     )
     .map((item) => item.hit);
+}
+
+async function relatedWikiPages(document, pages) {
+  const compiled = [...pages.values()].filter(
+    (page) => page.sourceDocumentId !== document.id && !isCatalog(page.pageId) && !RETIRED.has(page.status),
+  );
+  const hits = await hybridSearch({ pages: compiled }, document.title || document.id, 5);
+  return hits.flatMap((hit) => {
+    const page = compiled.find((item) => item.pageId === hit.pageId);
+    return page ? [{ pageId: page.pageId, title: page.title, body: page.body || '' }] : [];
+  });
 }
 
 export async function hybridSearch(corpus, query, limitOrOptions = 5) {
@@ -498,6 +562,7 @@ export function emptyKnowledge(reason) {
       { key: 'claims', label: 'knowledge.metricClaims', value: 0 },
     ],
     pipeline: pipelineSteps(0, 0, 0, false),
+    rawDocuments: [],
     updates: [],
     engine: {
       denseEmbedder: false,
@@ -526,6 +591,14 @@ export function projectKnowledge(corpus) {
       { key: 'claims', label: 'knowledge.metricClaims', value: claimCount },
     ],
     pipeline: pipelineSteps(corpus?.raw?.length || 0, pages.length, linkCount, pages.length > 0, dense, claimCount),
+    rawDocuments: (corpus?.raw || []).filter((document) => !document.stale).map((document) => ({
+      id: document.id,
+      title: document.title || document.id,
+      source: document.source || '',
+      locator: document.locator || document.id,
+      objectKey: rawObjectKey(document),
+      excerpt: String(document.text || '').replace(/\s+/g, ' ').slice(0, 240),
+    })),
     updates: pages.map((page) => ({
       title: page.title,
       source: page.sourceRefs[0] || page.pageId,
@@ -1298,14 +1371,11 @@ function normalizeSourceDocument({ kind, title, text, at }) {
   if (!titleText || !body) {
     throw uploadError('upload requires a title and text', 'upload_required');
   }
-  if (body.length > UPLOAD_LIMIT) {
-    throw uploadError('upload text is too long', 'upload_too_long');
-  }
   return uploadDocument(titleText, body, at, kind);
 }
 
 function uploadDocument(title, body, at, source = 'upload') {
-  const kind = source === 'upload' || EXTERNAL_KINDS.has(source) ? source : 'upload';
+  const kind = source === 'upload' || source === 'text' || EXTERNAL_KINDS.has(source) ? source : 'upload';
   const stamp = String(at ?? '');
   const digest = createHash('sha256').update(`${stamp}\n${title}\n${body}`).digest('hex').slice(0, 12);
   return {
@@ -1322,6 +1392,71 @@ function uploadError(message, code) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+const PDF_TEXT_OPS = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+const PDF_BREAK_OPS = new Set([OPS.nextLine, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText, OPS.moveText, OPS.setTextMatrix]);
+
+function textFromOperatorList(ops) {
+  let text = '';
+  for (let index = 0; index < ops.fnArray.length; index += 1) {
+    const fn = ops.fnArray[index];
+    if (PDF_BREAK_OPS.has(fn) && text && !text.endsWith('\n')) {
+      text += '\n';
+    }
+    if (!PDF_TEXT_OPS.has(fn)) {
+      continue;
+    }
+    for (const value of ops.argsArray[index] || []) {
+      const glyphs = Array.isArray(value) ? value : [value];
+      for (const glyph of glyphs) {
+        if (glyph && typeof glyph.unicode === 'string') {
+          text += glyph.unicode;
+        }
+      }
+    }
+  }
+  return text;
+}
+
+async function pdfText(bytes) {
+  if (bytes.length === 0) {
+    throw uploadError('pdf_unreadable', 'pdf_unreadable');
+  }
+  let document;
+  try {
+    document = await getDocumentProxy(Uint8Array.from(bytes), { verbosity: 0 });
+    const pages = [];
+    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+      try {
+        const page = await document.getPage(pageNumber);
+        pages.push(textFromOperatorList(await page.getOperatorList()));
+      } catch {
+        pages.push('');
+      }
+    }
+    const body = pages.join('\n').trim();
+    if (!body) {
+      throw uploadError('pdf_unreadable', 'pdf_unreadable');
+    }
+    return body;
+  } catch (error) {
+    if (error?.code === 'pdf_unreadable') {
+      throw error;
+    }
+    throw uploadError('pdf_unreadable', 'pdf_unreadable');
+  } finally {
+    await document?.destroy?.();
+  }
+}
+
+function fileBytes(data) {
+  const value = String(data ?? '').trim();
+  const payload = value.replace(/^data:[^,]*,/, '').replace(/\s/g, '');
+  if (payload && /^[A-Za-z0-9+/=]+$/.test(payload) && payload.length % 4 === 0) {
+    return Buffer.from(payload, 'base64');
+  }
+  return Buffer.from(value, 'utf8');
 }
 
 function decodeFileData(data) {

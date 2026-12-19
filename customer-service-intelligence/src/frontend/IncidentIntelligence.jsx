@@ -149,19 +149,28 @@ export const IncidentIntelligence = () => {
         ))}
       </Inline>
 
-      <Stack space="space.100">
+      <Stack space="space.200">
         <Heading size="small" as="h2">
           {text('incident.clusters')}
         </Heading>
+        <Text>{text('incident.clusterNote')}</Text>
         {data.clusters?.length ? (
-          data.clusters.map((cluster) => (
-            <List key={cluster.id} type="unordered">
-              {cluster.members.map((member) => (
-                <ListItem key={`${cluster.id}-${member.id}`}>
-                  <Member member={member} navigate={navigate} text={text} />
-                </ListItem>
-              ))}
-            </List>
+          data.clusters.map((cluster, index) => (
+            <Stack key={cluster.id} space="space.050">
+              <Text weight="semibold">
+                {text('incident.clusterGroup', {
+                  index: index + 1,
+                  terms: (cluster.terms || []).join(', '),
+                })}
+              </Text>
+              <List type="unordered">
+                {cluster.members.map((member) => (
+                  <ListItem key={`${cluster.id}-${member.id}`}>
+                    <Member member={member} navigate={navigate} text={text} />
+                  </ListItem>
+                ))}
+              </List>
+            </Stack>
           ))
         ) : (
           <Text>{text('incident.noClusters')}</Text>
@@ -178,11 +187,13 @@ export const IncidentIntelligence = () => {
               <ListItem key={`${link.relation}-${link.from}-${link.to}-${link.problemId || ''}`}>
                 <Inline space="space.050" alignBlock="center" shouldWrap>
                   <Text>
-                    {text('incident.link', {
-                      from: link.from,
-                      to: link.to,
-                      relation: text(`incident.relation.${link.relation}`),
-                    })}
+                    {link.self
+                      ? text('incident.selfLink', { id: link.from })
+                      : text('incident.link', {
+                          from: link.from,
+                          to: link.to,
+                          relation: text(`incident.relation.${link.relation}`),
+                        })}
                   </Text>
                   {link.problemId ? <ProblemLink problemId={link.problemId} navigate={navigate} /> : null}
                 </Inline>
@@ -246,8 +257,7 @@ export const IncidentIntelligence = () => {
         <Heading size="small" as="h2">
           {text('incident.components')}
         </Heading>
-        <Text>{text('incident.versionUnknown')}</Text>
-        <Text>{text('incident.customerUnknown')}</Text>
+        <Text>{text('incident.componentsNote')}</Text>
         {data.components?.length ? (
           data.components.map((component) => (
             <Stack key={component.name} space="space.050">
@@ -265,6 +275,8 @@ export const IncidentIntelligence = () => {
         ) : (
           <Text>{text('incident.noComponents')}</Text>
         )}
+        <Text>{text('incident.versionUnknown')}</Text>
+        <Text>{text('incident.customerUnknown')}</Text>
       </Stack>
 
       <Stack space="space.100">

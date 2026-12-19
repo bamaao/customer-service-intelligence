@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { handler } from './index.js';
 import { createMemoryProblemStore, openProblem, proposeHypothesis, recordEvidence } from './investigationState.js';
 import { createMemoryObjectStore } from './objectStore.js';
-import { SERVICE_KEY, compileScheduledKnowledge, createReadHandlers } from './readModel.js';
+import { SERVICE_KEY, createReadHandlers, handleConfluencePageEvent, ingestQueuedKnowledge, runScheduledLint } from './readModel.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -77,6 +77,31 @@ test('a missing ticket key does not fall back to an example ticket', async () =>
   assert.equal(ticket.found, false);
   assert.equal(ticket.reason, 'ticket_key_required');
   assert.equal(ticket.ticket, undefined);
+});
+
+test('an installed problem page without an id lists saved investigations', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-SD-1',
+    summary: 'Payment API timeout',
+    status: 'Investigation',
+    tickets: ['SD-1'],
+    evidence: [],
+    hypotheses: [],
+    knowledge: [],
+  });
+  const handlers = createReadHandlers({ problemStore });
+  const page = await handlers.getProblemResolution({
+    context: { installation: installed },
+    payload: {},
+  });
+
+  assert.equal(page.found, false);
+  assert.equal(page.reason, 'problem_id_required');
+  assert.deepEqual(page.problems, [
+    { id: 'PRB-SD-1', summary: 'Payment API timeout', status: 'Investigation' },
+  ]);
+  assert.equal(JSON.stringify(page).includes('PRB-00128'), false);
 });
 
 test('resolver entry does not invent a problem when the site is not installed', async () => {
@@ -215,6 +240,40 @@ test('an installation reads the jsm queue and records the allow', async () => {
   ]);
 });
 
+test('workspace follows the jira continuation until the queue is complete', async () => {
+  const seen = [];
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    jira: {
+      count: async () => 80,
+      searchPage: async (_jql, options) => {
+        seen.push(options);
+        if (!options.nextPageToken) {
+          return {
+            issues: [{ key: 'SD-1', summary: 'First', priority: 'High', status: 'Open' }],
+            nextPageToken: 'cursor-2',
+            isLast: false,
+          };
+        }
+        return {
+          issues: [{ key: 'SD-21', summary: 'Later', priority: 'Medium', status: 'Open' }],
+          nextPageToken: null,
+          isLast: true,
+        };
+      },
+    },
+  });
+
+  const workspace = await handlers.getServiceWorkspace({
+    context: { installation: installed },
+  });
+
+  assert.equal(seen[0].maxResults, 5000);
+  assert.equal(seen[1].nextPageToken, 'cursor-2');
+  assert.deepEqual(workspace.tickets.map((ticket) => ticket.key), ['SD-1', 'SD-21']);
+  assert.equal(workspace.source.kind, 'jsm');
+});
+
 test('an authorized queue failure is not replaced by sample data', async () => {
   const handlers = createReadHandlers({
     now: fixedNow,
@@ -343,6 +402,9 @@ test('an installation reads the ticket, similar tickets, and confluence without 
       }),
       search: async (jql) => {
         searches.push(jql);
+        if (String(jql).includes('issuetype in')) {
+          return [];
+        }
         return [{ key: 'SD-2', summary: 'Earlier timeout', priority: 'High', status: 'Closed' }];
       },
       confluence: async (cql) => {
@@ -361,12 +423,109 @@ test('an installation reads the ticket, similar tickets, and confluence without 
   assert.equal(result.ticket.conclusion, undefined);
   assert.equal(result.ticket.evidence.length, 2);
   assert.match(searches[0], /key != SD-9/);
-  assert.match(searches[1], /type = page/);
+  assert.equal(searches.some((query) => String(query).includes('type = page')), true);
   assert.deepEqual(
     result.audit.map((entry) => entry.action),
-    ['read_ticket', 'read_similar_tickets', 'read_confluence'],
+    ['read_ticket', 'read_similar_tickets', 'read_bugs', 'read_incidents', 'read_confluence'],
   );
   assert.equal(result.audit.every((entry) => entry.outcome === 'allowed'), true);
+});
+
+test('ticket intelligence shows bugs, incidents, knowledge, organization, and the linked problem', async () => {
+  const problemStore = createMemoryProblemStore();
+  const linked = openProblem(null, {
+    problemId: 'PRB-ITS-6267',
+    ticketKey: 'ITS-6267',
+    summary: '订单API 升级到 3.2.1 后，订单提交出现 504，订单失败',
+  });
+  linked.tickets = ['ITS-6267', 'ITS-6268'];
+  await problemStore.save(linked);
+  const searches = [];
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    problemStore,
+    jira: {
+      issue: async () => ({
+        key: 'ITS-6268',
+        summary: '订单API 升级到 3.2.1 后，Contoso 订单提交返回 504',
+        description: 'Contoso 在 3.2.1 上提交订单返回 HTTP 504。',
+        project: 'IT Support',
+        status: 'Waiting for support',
+        issueType: '[System] Incident',
+        organization: { id: '5', name: 'Contoso' },
+      }),
+      search: async (jql) => {
+        searches.push(jql);
+        if (String(jql).includes('issuetype in (Bug, 缺陷)')) {
+          return [{ key: 'PLAT-33510', summary: '订单 API 504' }];
+        }
+        if (String(jql).includes('issuetype in (Incident, "[System] Incident")')) {
+          return [{ key: 'ITS-6265', summary: '历史 504 事件' }];
+        }
+        return [{ key: 'ITS-6267', summary: 'Northwind 订单 504' }];
+      },
+      confluence: async (cql) => {
+        searches.push(cql);
+        return [{ id: '5603329', title: '订单 API 504 排查' }];
+      },
+    },
+  });
+
+  const result = await handlers.getTicketIntelligence({
+    payload: { ticketKey: 'ITS-6268' },
+    context: { installation: installed },
+  });
+
+  assert.equal(result.ticket.problemId, 'PRB-ITS-6267');
+  assert.equal(
+    result.ticket.context.some((item) => item.label === 'field.organization' && item.value === 'Contoso'),
+    true,
+  );
+  assert.deepEqual(
+    result.ticket.evidence.map((item) => item.title),
+    ['ticket.similarTickets', 'ticket.bugs', 'ticket.incidents', 'ticket.confluencePages'],
+  );
+  assert.match(result.ticket.evidence[1].detail, /PLAT-33510/);
+  assert.match(result.ticket.evidence[2].detail, /ITS-6265/);
+  assert.equal(searches.some((query) => query.includes('issuetype in (Bug, 缺陷)')), true);
+  assert.equal(searches.some((query) => query.includes('[System] Incident')), true);
+});
+
+test('ticket intelligence offers the matching open problem and does not invent a new one', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save(
+    openProblem(null, {
+      problemId: 'PRB-ITS-6267',
+      ticketKey: 'ITS-6267',
+      summary: '订单API 升级到 3.2.1 后，订单提交出现 504，订单失败',
+      description: 'Northwind 在 3.2.1 上提交订单返回 HTTP 504。',
+    }),
+  );
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    problemStore,
+    jira: {
+      issue: async () => ({
+        key: 'ITS-6268',
+        summary: '订单API 升级到 3.2.1 后，Contoso 订单提交返回 504',
+        description: 'Contoso 在 3.2.1 上提交订单返回 HTTP 504。',
+        project: 'IT Support',
+        status: 'Waiting for support',
+        issueType: '[System] Incident',
+        organization: { id: '5', name: 'Contoso' },
+      }),
+      search: async () => [],
+      confluence: async () => [],
+    },
+  });
+
+  const result = await handlers.getTicketIntelligence({
+    payload: { ticketKey: 'ITS-6268' },
+    context: { installation: installed },
+  });
+
+  assert.equal(result.ticket.problemId, undefined);
+  assert.equal(result.ticket.candidateProblemId, 'PRB-ITS-6267');
 });
 
 test('a forbidden ticket is not replaced by the sample analysis', async () => {
@@ -464,11 +623,14 @@ test('a failed solution keeps the hypothesis unconfirmed and resumes the investi
       hypothesisId: 'HYP-0001',
       summary: 'Restore the limit',
       validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+      risk: 'Raising the limit can increase latency',
+      executor: 'engineering',
+      rollback: 'Restore the previous limit',
     },
   });
   const failed = await handlers.recordProblemValidation({
     context,
-    payload: { problemId, planId: 'PLN-0001', result: 'Failed' },
+    payload: { problemId, planId: 'PLN-0001', result: 'Failed', method: 'test_result' },
   });
   const loaded = await handlers.getProblemResolution({ context, payload: { problemId } });
 
@@ -736,10 +898,35 @@ test('incident intelligence stays sample when the queue cannot be read', async (
   assert.equal(puts, 0);
 });
 
+test('the sidebar lists the five pages', async () => {
+  const app = await readFile(path.join(root, 'frontend', 'index.jsx'), 'utf8');
+  const nav = app.slice(app.indexOf('const NAV_ITEMS'), app.indexOf('const shellStyles'));
+  assert.match(nav, /\/service-workspace/);
+  assert.match(nav, /\/customer-360/);
+  assert.match(nav, /\/ticket-intelligence/);
+  assert.match(nav, /\/problem-resolution/);
+  assert.match(nav, /\/knowledge-base/);
+  assert.doesNotMatch(nav, /incident-intelligence|analytics-reports|agent-workspace/);
+});
+
+test('ticket and problem pages list real records when opened without an id', async () => {
+  const ticket = await readFile(path.join(root, 'frontend', 'TicketIntelligence.jsx'), 'utf8');
+  const problem = await readFile(path.join(root, 'frontend', 'ProblemResolution.jsx'), 'utf8');
+  assert.match(ticket, /if \(!ticketKey\)/);
+  assert.match(ticket, /getServiceWorkspace/);
+  assert.match(ticket, /\/ticket-intelligence\/\$\{encodeURIComponent\(ticket\.key\)\}/);
+  assert.match(problem, /problem\.directory/);
+  assert.match(problem, /\/problem-resolution\/\$\{encodeURIComponent\(item\.id\)\}/);
+});
+
 test('incident page calls its resolver', async () => {
   const page = await readFile(path.join(root, 'frontend', 'IncidentIntelligence.jsx'), 'utf8');
   const app = await readFile(path.join(root, 'frontend', 'index.jsx'), 'utf8');
   assert.match(page, /getIncidentIntelligence/);
+  assert.match(page, /incident\.clusterGroup/);
+  assert.match(page, /cluster\.terms/);
+  assert.match(page, /incident\.selfLink/);
+  assert.match(page, /incident\.componentsNote/);
   assert.match(app, /path === '\/incident-intelligence'/);
   assert.match(app, /<IncidentIntelligence \/>/);
 });
@@ -785,6 +972,11 @@ test('workspace blocked notice is translated', async () => {
     assert.equal(typeof messages.incident.notRootCause, 'string');
     assert.equal(typeof messages.incident.sample.jsm_not_connected, 'string');
     assert.equal(typeof messages.incident.customerUnknown, 'string');
+    assert.equal(typeof messages.problem.relation.similarity, 'string');
+    assert.equal(typeof messages.problem.relation.dependency, 'string');
+    assert.equal(typeof messages.problem.relation.affected_by, 'string');
+    assert.equal(typeof messages.problem.validationNeedsReview, 'string');
+    assert.equal(typeof messages['Requires Human Review'], 'string');
   }
 });
 
@@ -800,11 +992,16 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /write:jira-work/);
   assert.match(manifest, /search:confluence/);
   assert.match(manifest, /read:confluence-content\.all/);
+  assert.match(manifest, /read:page:confluence/);
   assert.match(manifest, /address: api\.cloudflare\.com/);
   assert.match(manifest, /address: generativelanguage\.googleapis\.com/);
   assert.match(manifest, /write:confluence-content/);
-  assert.match(manifest, /key: knowledge-compile/);
-  assert.match(manifest, /index.onKnowledgeSchedule/);
+  assert.match(manifest, /key: knowledge-lint/);
+  assert.match(manifest, /index.onKnowledgeLint/);
+  assert.doesNotMatch(manifest, /key: knowledge-compile/);
+  assert.match(manifest, /queue: wiki-ingest/);
+  assert.match(manifest, /index.onWikiIngest/);
+  assert.match(manifest, /timeoutSeconds: 900/);
   assert.match(manifest, /confluence:globalPage:/);
   assert.match(manifest, /sql:/);
   assert.match(manifest, /engine: mysql/);
@@ -815,6 +1012,34 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /bitbucket:\s+required: false/);
   assert.match(manifest, /avi:jira:created:issue/);
   assert.match(manifest, /index.onIssueCreated/);
+  assert.match(manifest, /avi:confluence:updated:page/);
+  assert.match(manifest, /avi:confluence:trashed:page/);
+  assert.match(manifest, /avi:confluence:deleted:page/);
+  assert.match(manifest, /avi:confluence:restored:page/);
+  assert.match(manifest, /read:confluence-content\.summary/);
+  assert.match(manifest, /index.onConfluencePageEvent/);
+});
+
+test('a confluence event for a page that is not in the library is ignored', async () => {
+  const objectStore = createMemoryObjectStore();
+  let pageCalls = 0;
+  const result = await handleConfluencePageEvent({
+    event: {
+      eventType: 'avi:confluence:updated:page',
+      content: { id: '5603329' },
+    },
+    context: { installation: installed },
+    objectStore,
+    jira: {
+      confluencePage: async () => {
+        pageCalls += 1;
+        return { id: '5603329', title: '手册', text: '新正文', url: '/wiki/5603329' };
+      },
+    },
+  });
+  assert.equal(result.ignored, true);
+  assert.equal(pageCalls, 0);
+  assert.equal(await objectStore.get('csi-wiki-corpus'), undefined);
 });
 
 test('a bug is not created when a similar bug already exists', async () => {
@@ -917,9 +1142,15 @@ test('confirmation is stored only through the confirm action', async () => {
       hypothesisId: 'HYP-0001',
       summary: 'Restore the limit',
       validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+      risk: 'Raising the limit can increase latency',
+      executor: 'engineering',
+      rollback: 'Restore the previous limit',
     },
   });
-  await handlers.recordProblemValidation({ context, payload: { problemId, planId: 'PLN-0001', result: 'Passed' } });
+  await handlers.recordProblemValidation({
+    context,
+    payload: { problemId, planId: 'PLN-0001', result: 'Passed', method: 'support_confirmation' },
+  });
   const reviewed = await handlers.recordProblemReview({ context, payload: { problemId } });
   const confirmed = await handlers.confirmProblemHypothesis({
     context,
@@ -931,7 +1162,7 @@ test('confirmation is stored only through the confirm action', async () => {
     },
   });
 
-  assert.equal(reviewed.problem.hypotheses[0].status, 'Proposed');
+  assert.equal(reviewed.problem.hypotheses[0].status, 'Supported');
   assert.equal(confirmed.problem.hypotheses[0].status, 'Confirmed');
   assert.equal(confirmed.problem.hypotheses[0].confirmer, 'Ada');
   assert.equal(confirmed.problem.status, 'Investigation');
@@ -991,10 +1222,10 @@ test('installed knowledge compiles stored problems instead of the container samp
   assert.equal(view.engine.indexes.includes('bm25'), true);
   assert.equal(JSON.stringify(view).includes('2486'), false);
   assert.equal(view.updates.some((item) => item.pageId === 'syntheses/PRB-7'), true);
-  assert.equal(view.updates.some((item) => item.pageId === 'sources/confluence-99'), true);
+  assert.equal(view.updates.some((item) => item.pageId === 'sources/confluence-99'), false);
   assert.equal(view.updates.some((item) => item.pageId === 'claims/PRB-7/EV-1'), true);
   assert.equal(view.trigger, 'manual');
-  assert.equal(stored.raw.find((item) => item.id === 'confluence-99').text, '超时排查');
+  assert.equal(stored.raw.some((item) => item.id === 'confluence-99'), false);
   assert.equal(stored.pages.some((page) => page.pageId === 'entities/SD-9'), true);
   assert.match(stored.pages.find((page) => page.pageId === 'syntheses/PRB-7').body, /确认人：Ada/);
   assert.equal(searched.compiled, true);
@@ -1084,7 +1315,7 @@ test('search can route a cited answer and write-back stores that inference', asy
   assert.equal(refused.writeBackAccepted, false);
 });
 
-test('manual compile reads confluence body and queue issues, and a later read can hide confluence', async () => {
+test('manual compile keeps saved investigations, and a chosen confluence page can be fetched then hidden', async () => {
   const problemStore = createMemoryProblemStore();
   await problemStore.save({
     id: 'PRB-7',
@@ -1102,36 +1333,72 @@ test('manual compile reads confluence body and queue issues, and a later read ca
     recommendedActions: [],
   });
   const objectStore = createMemoryObjectStore();
-  const visibleIssues = new Set(['SD-9']);
+  let issueCalls = 0;
+  let listCalls = 0;
+  let pageCalls = 0;
   const handlers = createReadHandlers({
     problemStore,
     objectStore,
+    enqueueIngest: async () => {},
     jira: {
-      issueDocuments: async () => [{ key: 'SD-9', summary: '升级超时', description: 'HTTP 504', project: 'Support' }],
-      search: async () => [...visibleIssues].map((key) => ({ key })),
-      confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
-      confluencePage: async () => ({ id: '99', text: '连接池耗尽后出现 HTTP 504。' }),
+      issueDocuments: async () => {
+        issueCalls += 1;
+        return [{ key: 'SD-9', summary: '升级超时', description: 'HTTP 504', project: 'Support' }];
+      },
+      search: async () => [],
+      confluence: async (cql) => (String(cql).includes('id in') ? [] : []),
+      confluenceSearch: async (cql, options) => {
+        listCalls += 1;
+        assert.match(cql, /title ~ "超时"/);
+        assert.equal(options.limit, 25);
+        assert.equal(options.start, 0);
+        return {
+          pages: [
+            { id: '99', title: '超时排查', url: '/wiki/99', excerpt: '连接池' },
+            { id: '100', title: '另一篇超时', url: '/wiki/100' },
+          ],
+          start: 0,
+          limit: 25,
+          total: 2,
+          hasMore: false,
+        };
+      },
+      confluencePage: async (id) => {
+        pageCalls += 1;
+        assert.equal(id, '99');
+        return { id: '99', title: '超时排查', text: '连接池耗尽后出现 HTTP 504。', url: '/wiki/99' };
+      },
     },
   });
   const context = { installation: installed };
-  const view = await handlers.compileKnowledge({ context });
+  const compiled = await handlers.compileKnowledge({ context });
+  const listed = await handlers.previewConfluence({ context, payload: { query: '超时' } });
+  const fetched = await handlers.fetchConfluencePage({ context, payload: { id: '99' } });
+  await handlers.addSavedKnowledge({ context });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
   const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
-  visibleIssues.clear();
   const hidden = await handlers.getKnowledgeIntelligence({
     context: { installation: installed, access: { 'jsm.queue': true } },
   });
 
+  assert.equal(issueCalls, 0);
+  assert.equal(listCalls, 1);
+  assert.equal(pageCalls, 1);
+  assert.equal(compiled.updates.some((item) => item.pageId === 'sources/SD-9'), false);
+  assert.equal(compiled.updates.some((item) => item.pageId === 'sources/pr-PR-9'), true);
+  assert.equal(compiled.engine.bitbucket, 'recorded_evidence');
+  assert.equal(listed.confluenceCandidates.map((page) => page.id).join(','), '99,100');
+  assert.equal(listed.confluenceList.total, 2);
+  assert.equal(listed.confluenceList.hasMore, false);
+  assert.equal(fetched.savedDocuments.find((item) => item.id === 'confluence-99').status, 'saved');
+  assert.match(fetched.savedDocuments.find((item) => item.id === 'confluence-99').objectKey, /^knowledge-base\/raw\/confluence-99\.md$/);
   assert.match(stored.raw.find((item) => item.id === 'confluence-99').text, /连接池耗尽/);
-  assert.equal(view.updates.some((item) => item.pageId === 'sources/SD-9'), true);
-  assert.equal(view.updates.some((item) => item.pageId === 'sources/pr-PR-9'), true);
-  assert.equal(view.engine.ontology.includes('project'), true);
-  assert.equal(view.engine.bitbucket, 'recorded_evidence');
+  assert.equal(stored.raw.some((item) => item.id === 'confluence-100'), false);
   assert.equal(hidden.updates.some((item) => item.pageId === 'sources/confluence-99'), false);
-  assert.equal(hidden.updates.some((item) => item.pageId === 'sources/SD-9'), false);
   assert.equal(hidden.updates.some((item) => item.pageId === 'syntheses/PRB-7'), true);
 });
 
-test('an uploaded source is compiled, and the hourly run keeps the last confluence page', async () => {
+test('an uploaded source is compiled, and the daily lint does not compile again', async () => {
   const problemStore = createMemoryProblemStore();
   await problemStore.save({
     id: 'PRB-7',
@@ -1153,12 +1420,29 @@ test('an uploaded source is compiled, and the hourly run keeps the last confluen
     problemStore,
     objectStore,
     now: () => '2026-12-17T01:00:00.000Z',
-    jira: { confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }] },
+    enqueueIngest: async () => {},
+    jira: {
+      confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
+      confluencePage: async () => ({ id: '99', title: '超时排查', text: '连接池耗尽后出现 HTTP 504。', url: '/wiki/99' }),
+    },
   });
   const context = { installation: installed };
+  const compiled = await handlers.compileKnowledge({ context });
+  await handlers.fetchConfluencePage({ context, payload: { id: '99' } });
   const uploaded = await handlers.submitKnowledgeSource({
     context,
     payload: { title: '现场记录', text: '池超时需要扩容' },
+  });
+  const savedCorpus = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  assert.equal(savedCorpus.compiledAt, compiled.compiledAt);
+  assert.equal(savedCorpus.raw.some((item) => item.source === 'upload'), false);
+  assert.equal(savedCorpus.raw.some((item) => item.id === 'confluence-99'), false);
+  await handlers.addSavedKnowledge({ context });
+  await ingestQueuedKnowledge({
+    context,
+    problemStore,
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
   });
   await problemStore.save({
     id: 'PRB-7',
@@ -1175,19 +1459,516 @@ test('an uploaded source is compiled, and the hourly run keeps the last confluen
     tasks: [],
     recommendedActions: [],
   });
-  const scheduled = await compileScheduledKnowledge({
+  const scheduled = await runScheduledLint({
     context,
-    problemStore,
     objectStore,
     now: () => '2026-12-17T02:00:00.000Z',
   });
   const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
 
-  assert.equal(uploaded.updates.some((item) => item.title === '现场记录'), true);
-  assert.equal(scheduled.trigger, 'schedule');
+  assert.equal(uploaded.ingestPending, false);
+  assert.equal(uploaded.savedDocuments.find((item) => item.title === '现场记录').status, 'saved');
+  assert.match(uploaded.savedDocuments.find((item) => item.title === '现场记录').objectKey, /^knowledge-base\/raw\/.+\.md$/);
+  assert.match(await objectStore.get(uploaded.savedDocuments.find((item) => item.title === '现场记录').objectKey), /池超时需要扩容/);
+  assert.match(uploaded.savedDocuments.find((item) => item.title === '现场记录').excerpt, /池超时需要扩容/);
+  assert.equal(uploaded.lintSchedule.hour, 2);
+  assert.equal(scheduled.ran, true);
+  assert.equal(stored.trigger, 'upload');
   assert.equal(stored.raw.some((item) => item.id === 'confluence-99'), true);
-  assert.match(stored.raw.find((item) => item.id === 'PRB-7').text, /连接池已扩容/);
+  assert.match(stored.raw.find((item) => item.id === 'PRB-7').text, /升级到 3.2.1/);
   assert.equal(stored.raw.some((item) => item.source === 'upload'), true);
+});
+
+test('semantic lint stays off the compile, and the daily run follows the selected UTC hour', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  let audits = 0;
+  const model = {
+    async audit() {
+      audits += 1;
+      return { findings: [{ kind: 'overlap', pageIds: ['sources/PRB-7'], note: '两页都在说超时。' }] };
+    },
+  };
+  const context = { installation: installed };
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    model,
+    now: () => '2026-12-17T10:00:00.000Z',
+  });
+  const compiled = await handlers.compileKnowledge({ context });
+  const compiledAt = compiled.compiledAt;
+
+  assert.equal(audits, 0);
+  assert.equal(compiled.engine.lint.findings.length, 0);
+  assert.equal(compiled.lintSchedule.hour, 2);
+  assert.equal(compiled.lintSchedule.lastAt, null);
+
+  const tooEarly = await runScheduledLint({
+    context,
+    objectStore,
+    model,
+    now: () => '2026-12-17T01:00:00.000Z',
+  });
+  const onTime = await runScheduledLint({
+    context,
+    objectStore,
+    model,
+    now: () => '2026-12-17T02:00:00.000Z',
+  });
+  const again = await runScheduledLint({
+    context,
+    objectStore,
+    model,
+    now: () => '2026-12-17T02:30:00.000Z',
+  });
+  const manual = await handlers.lintKnowledge({ context });
+  const rejected = await handlers.setKnowledgeLintHour({ context, payload: { hour: 25 } });
+  const moved = await handlers.setKnowledgeLintHour({ context, payload: { hour: 1 } });
+  const nextDay = await runScheduledLint({
+    context,
+    objectStore,
+    model,
+    now: () => '2026-12-18T01:00:00.000Z',
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(tooEarly.ran, false);
+  assert.equal(onTime.ran, true);
+  assert.equal(again.ran, false);
+  assert.equal(manual.engine.lint.findings[0].note, '两页都在说超时。');
+  assert.equal(manual.lintSchedule.lastTrigger, 'manual');
+  assert.equal(manual.compiledAt, compiledAt);
+  assert.equal(stored.compiledAt, compiledAt);
+  assert.equal(stored.trigger, 'manual');
+  assert.equal(rejected.lintHourRejected, true);
+  assert.equal(rejected.lintSchedule.hour, 2);
+  assert.equal(moved.lintSchedule.hour, 1);
+  assert.equal(nextDay.ran, true);
+  assert.equal(audits, 3);
+});
+
+test('compile leaves saved leftover uploads out and still compiles processing sources', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  await objectStore.put(
+    'csi-wiki-uploads',
+    JSON.stringify({
+      generation: 'leftover',
+      documents: [
+        {
+          id: 'upload-leftover',
+          source: 'text',
+          title: '先前留下的测试文档',
+          text: '这是测试残留，不应进入本次编译',
+          locator: 'text:leftover',
+          status: 'saved',
+        },
+        {
+          id: 'upload-unstamped',
+          source: 'text',
+          title: '没有状态的遗留测试文档',
+          text: '旧上传没有状态，也不应进入本次编译',
+          locator: 'text:unstamped',
+        },
+        {
+          id: 'upload-ready',
+          source: 'text',
+          title: '订单 API 504 排查',
+          text: '先核对 3.2.1 的连接池',
+          locator: 'text:ready',
+          status: 'processing',
+        },
+      ],
+    }),
+  );
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T05:00:00.000Z',
+  });
+
+  await handlers.compileKnowledge({ context: { installation: installed } });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(stored.raw.some((item) => item.id === 'PRB-7'), true);
+  assert.equal(stored.raw.some((item) => item.id === 'upload-ready'), true);
+  assert.equal(stored.raw.some((item) => item.id === 'upload-leftover'), false);
+  assert.equal(stored.raw.some((item) => item.id === 'upload-unstamped'), false);
+});
+
+test('a compile keeps an upload that arrives after the first read', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const late = {
+    id: 'upload-late',
+    source: 'upload',
+    title: '迟到的现场记录',
+    text: '定时任务开始后才保存的原文',
+    locator: 'upload:late',
+    status: 'processing',
+  };
+  let reads = 0;
+  const originalGet = objectStore.get.bind(objectStore);
+  objectStore.get = async (key) => {
+    if (key === 'csi-wiki-uploads') {
+      reads += 1;
+      if (reads >= 3) {
+        return JSON.stringify({ generation: 'late', documents: [late] });
+      }
+      return undefined;
+    }
+    return originalGet(key);
+  };
+
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-17T02:00:00.000Z',
+  });
+  const scheduled = await handlers.compileKnowledge({ context: { installation: installed } });
+  const stored = JSON.parse(await originalGet('csi-wiki-corpus'));
+
+  assert.equal(stored.raw.some((item) => item.id === 'upload-late'), true);
+  assert.equal(stored.raw.some((item) => item.id === 'PRB-7'), true);
+  assert.match(scheduled.rawDocuments.find((item) => item.title === '迟到的现场记录').excerpt, /定时任务开始后才保存/);
+});
+
+test('an upload overwritten by another writer is merged back into the list and the corpus', async () => {
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
+    enqueueIngest: async () => {},
+    jira: { confluence: async () => [] },
+  });
+  const originalPut = objectStore.put.bind(objectStore);
+  let interfered = false;
+  objectStore.put = async (key, body, contentType) => {
+    await originalPut(key, body, contentType);
+    if (!interfered && key === 'csi-wiki-uploads') {
+      interfered = true;
+      await originalPut(
+        key,
+        JSON.stringify({
+          generation: 'other-writer',
+          documents: [
+            {
+              id: 'upload-other',
+              source: 'upload',
+              title: '另一份记录',
+              text: '日志超时',
+              locator: 'upload:other',
+            },
+          ],
+        }),
+      );
+    }
+  };
+
+  const uploaded = await handlers.submitKnowledgeSource({
+    context: { installation: installed },
+    payload: { title: '现场记录', text: '池超时需要扩容' },
+  });
+  const saved = JSON.parse(await objectStore.get('csi-wiki-uploads'));
+  await handlers.addSavedKnowledge({ context: { installation: installed } });
+  await ingestQueuedKnowledge({
+    context: { installation: installed },
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(interfered, true);
+  assert.equal(saved.documents.some((item) => item.title === '现场记录'), true);
+  assert.equal(saved.documents.some((item) => item.id === 'upload-other'), true);
+  assert.equal(stored.raw.some((item) => item.title === '现场记录'), true);
+  assert.equal(stored.raw.some((item) => item.id === 'upload-other'), true);
+  assert.equal(uploaded.savedDocuments.some((item) => item.title === '另一份记录'), true);
+});
+
+test('a source stays failed when processing cannot be queued, and retry starts it again', async () => {
+  const objectStore = createMemoryObjectStore();
+  let queued = 0;
+  const handlers = createReadHandlers({
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
+    enqueueIngest: async () => {
+      queued += 1;
+      if (queued === 1) {
+        throw new Error('queue down');
+      }
+    },
+  });
+  const context = { installation: installed };
+  const saved = await handlers.submitKnowledgeSource({
+    context,
+    payload: { title: '现场记录', text: '池超时需要扩容' },
+  });
+  const savedItem = saved.savedDocuments.find((item) => item.title === '现场记录');
+  const failed = await handlers.addSavedKnowledge({ context });
+  const retried = await handlers.addSavedKnowledge({ context });
+
+  assert.equal(saved.ingestPending, false);
+  assert.equal(savedItem.status, 'saved');
+  assert.equal(failed.savedDocuments.find((item) => item.id === savedItem.id).status, 'failed');
+  assert.equal(retried.ingestPending, true);
+  assert.equal(retried.savedDocuments.find((item) => item.id === savedItem.id).status, 'processing');
+  assert.equal(queued, 2);
+});
+
+test('choosing a file does not submit it', async () => {
+  const source = await readFile(path.join(root, 'frontend', 'KnowledgeIntelligence.jsx'), 'utf8');
+  const picker = source.slice(source.indexOf('<FilePicker'), source.indexOf('/>', source.indexOf('<FilePicker')) + 2);
+  assert.match(source, /setSelectedFile/);
+  assert.match(source, /addSavedKnowledge/);
+  assert.match(source, /previewConfluence/);
+  assert.match(source, /fetchConfluencePage/);
+  assert.match(source, /deleteKnowledgeSource/);
+  assert.match(source, /entryMode === 'upload'/);
+  assert.match(source, /entryMode === 'confluence'/);
+  assert.match(source, /addSavedKnowledge', \{ id: document.id \}/);
+  assert.match(source, /<Tabs/);
+  assert.match(source, /knowledge\.tab\.sources/);
+  assert.match(source, /knowledge\.tab\.lint/);
+  assert.doesNotMatch(picker, /submitKnowledgeSource/);
+  assert.doesNotMatch(source, /knowledge\.savedStore/);
+  assert.doesNotMatch(source, /document\.objectKey/);
+});
+
+test('text ingest body is a tall resizable editor', async () => {
+  const source = await readFile(path.join(root, 'frontend', 'KnowledgeIntelligence.jsx'), 'utf8');
+  const editor = source.slice(source.indexOf('name="knowledge-upload"'), source.indexOf('/>', source.indexOf('name="knowledge-upload"')) + 2);
+  assert.match(source, /labelFor="knowledge-upload"/);
+  assert.match(editor, /minimumRows=\{16\}/);
+  assert.match(editor, /resize="vertical"/);
+  assert.match(editor, /maxHeight="480px"/);
+  assert.match(editor, /isMonospaced/);
+  assert.doesNotMatch(editor, /label=\{text\('knowledge\.uploadBody'\)\}/);
+});
+
+test('knowledge copy talks about ingest, query, and lint', async () => {
+  const zh = JSON.parse(await readFile(path.join(root, '..', 'locales', 'zh-CN.json'), 'utf8'));
+  const en = JSON.parse(await readFile(path.join(root, '..', 'locales', 'en-US.json'), 'utf8'));
+  const values = (value) =>
+    value && typeof value === 'object' ? Object.values(value).flatMap(values) : [String(value ?? '')];
+  const zhKnowledge = values(zh.knowledge).join('\n');
+  const enKnowledge = values(en.knowledge).join('\n');
+  assert.equal(zh.knowledge.compiled, '已导入');
+  assert.equal(zh.knowledge.notCompiled, '尚未导入');
+  assert.equal(zh.knowledge.pageActive, '已导入');
+  assert.equal(zh.knowledge.searchTitle, '在已导入页面里搜索');
+  assert.equal(zh['Pending compilation'], '待提交审核');
+  assert.doesNotMatch(zhKnowledge, /编译/);
+  assert.doesNotMatch(enKnowledge, /compil/i);
+  assert.doesNotMatch(zh['Knowledge Compilation'], /编译/);
+});
+
+test('library page has no compile action, and lint sits on its own row', async () => {
+  const source = await readFile(path.join(root, 'frontend', 'KnowledgeIntelligence.jsx'), 'utf8');
+  const lint = source.slice(source.indexOf("invoke('lintKnowledge')") - 180, source.indexOf("knowledge.lintSchedule") + 40);
+  assert.doesNotMatch(source, /invoke\('compileKnowledge'\)/);
+  assert.doesNotMatch(source, /knowledge\.compileHint/);
+  assert.doesNotMatch(source, /knowledge\.compile'/);
+  assert.match(lint, /<Inline[\s\S]*knowledge\.lintNow[\s\S]*<\/Inline>/);
+  assert.match(source, /labelFor="knowledge-lint-hour"/);
+  assert.match(source, /inputId="knowledge-lint-hour"/);
+  assert.doesNotMatch(source, /label=\{text\('knowledge\.lintHour'\)\}/);
+});
+
+test('adding one saved source leaves the other saved sources waiting', async () => {
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    objectStore,
+    now: () => '2026-12-19T06:10:00.000Z',
+    enqueueIngest: async () => {},
+  });
+  const context = { installation: installed };
+  await handlers.submitKnowledgeSource({
+    context,
+    payload: { title: '现场记录', text: '池超时需要扩容' },
+  });
+  await handlers.submitKnowledgeSource({
+    context,
+    payload: { title: '另一份记录', text: '先核对版本' },
+  });
+  const before = await handlers.getKnowledgeIntelligence({ context });
+  const first = before.savedDocuments.find((item) => item.title === '现场记录');
+  const second = before.savedDocuments.find((item) => item.title === '另一份记录');
+  const added = await handlers.addSavedKnowledge({ context, payload: { id: first.id } });
+
+  assert.equal(added.savedDocuments.find((item) => item.id === first.id).status, 'processing');
+  assert.equal(added.savedDocuments.find((item) => item.id === second.id).status, 'saved');
+});
+
+test('deleting one compiled source keeps the rest and does not ingest it again', async () => {
+  const objectStore = createMemoryObjectStore();
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  let ingests = 0;
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
+    enqueueIngest: async () => {},
+    model: {
+      async ingest() {
+        ingests += 1;
+        return { revisions: [] };
+      },
+    },
+    jira: {
+      confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
+      confluencePage: async () => ({ id: '99', title: '超时排查', text: '连接池耗尽。', url: '/wiki/99' }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.submitKnowledgeSource({ context, payload: { title: '现场记录', text: '池超时需要扩容', kind: 'text' } });
+  await handlers.submitKnowledgeSource({ context, payload: { title: '另一份记录', text: '日志超时', kind: 'text' } });
+  await handlers.fetchConfluencePage({ context, payload: { id: '99' } });
+  await handlers.addSavedKnowledge({ context });
+  await ingestQueuedKnowledge({
+    context,
+    problemStore,
+    objectStore,
+    model: { async ingest() { ingests += 1; return { revisions: [] }; } },
+    now: () => '2026-12-17T01:00:00.000Z',
+  });
+  const compiled = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  const removed = compiled.raw.find((item) => item.title === '现场记录');
+  const kept = compiled.raw.find((item) => item.title === '另一份记录');
+  const removedKey = `knowledge-base/raw/${removed.id}.md`;
+  assert.equal(ingests, 4);
+  assert.equal(await objectStore.get(removedKey) === undefined, false);
+
+  const deleted = await handlers.deleteKnowledgeSource({ context, payload: { id: removed.id } });
+  const after = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  assert.equal(ingests, 4);
+  assert.equal(after.trigger, 'delete');
+  assert.equal(after.raw.some((item) => item.id === removed.id), false);
+  assert.equal(after.raw.some((item) => item.id === kept.id), true);
+  assert.equal(after.raw.some((item) => item.id === 'confluence-99'), true);
+  assert.equal(deleted.rawDocuments.some((item) => item.id === removed.id), false);
+  assert.equal(await objectStore.get(removedKey), undefined);
+
+  await handlers.compileKnowledge({ context });
+  const recompiled = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  assert.equal(recompiled.raw.some((item) => item.id === removed.id), false);
+  assert.equal(recompiled.raw.some((item) => item.id === 'confluence-99'), true);
+  assert.equal(ingests, 4);
+
+  await handlers.submitKnowledgeSource({ context, payload: { title: '尚未加入', text: '先放着', kind: 'text' } });
+  const pending = JSON.parse(await objectStore.get('csi-wiki-uploads')).documents.find((item) => item.title === '尚未加入');
+  const pendingKey = `knowledge-base/raw/${pending.id}.md`;
+  const savedOnly = await handlers.deleteKnowledgeSource({ context, payload: { id: pending.id } });
+  assert.equal(ingests, 4);
+  assert.equal(savedOnly.savedDocuments.some((item) => item.id === pending.id), false);
+  assert.equal(await objectStore.get(pendingKey), undefined);
+  assert.equal(JSON.parse(await objectStore.get('csi-wiki-corpus')).compiledAt, recompiled.compiledAt);
+
+  const keptInvestigation = await handlers.deleteKnowledgeSource({ context, payload: { id: 'PRB-7' } });
+  assert.equal(keptInvestigation.deleteRejected, 'kept');
+  assert.equal(JSON.parse(await objectStore.get('csi-wiki-corpus')).raw.some((item) => item.id === 'PRB-7'), true);
+});
+
+test('an unreadable pdf stays off the wiki and the page is told to paste the text', async () => {
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
+    jira: { confluence: async () => [] },
+  });
+  const result = await handlers.submitKnowledgeSource({
+    context: { installation: installed },
+    payload: {
+      kind: 'upload',
+      file: { name: 'scan.pdf', type: 'application/pdf', data: Buffer.from('%PDF').toString('base64') },
+    },
+  });
+
+  assert.equal(result.uploadRejected, 'pdf_unreadable');
+  assert.equal(result.compiled, false);
+  assert.equal(await objectStore.get('csi-wiki-uploads'), undefined);
+});
+
+test('an upload request over the 500KB front-end limit is refused and not stored', async () => {
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    objectStore,
+    now: () => '2026-12-17T01:00:00.000Z',
+    jira: { confluence: async () => [] },
+  });
+  const payload = {
+    kind: 'upload',
+    file: { name: 'big.pdf', type: 'application/pdf', data: Buffer.alloc(380 * 1000, 1).toString('base64') },
+  };
+  assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length > 500 * 1000);
+  const result = await handlers.submitKnowledgeSource({
+    context: { installation: installed },
+    payload,
+  });
+
+  assert.equal(result.uploadRejected, 'payload_too_large');
+  assert.equal(await objectStore.get('csi-wiki-uploads'), undefined);
 });
 
 test('a gap search keeps hits pending until a person records one and does not confirm a hypothesis', async () => {
@@ -1265,7 +2046,7 @@ test('an agent run is resumed from storage and records a hit only after approval
   assert.equal(stored.hypotheses[0].status, 'Proposed');
 });
 
-test('manual compile stores repository changes and a monitor note, and hides a shared concept when confluence is hidden', async () => {
+test('a fetched confluence page and a monitor note compile without calling Bitbucket, and a hidden page drops its concept', async () => {
   const problemStore = createMemoryProblemStore();
   await problemStore.save({
     id: 'PRB-7',
@@ -1283,16 +2064,19 @@ test('manual compile stores repository changes and a monitor note, and hides a s
     recommendedActions: [],
   });
   const objectStore = createMemoryObjectStore();
+  let repositoryCalls = 0;
   const handlers = createReadHandlers({
     problemStore,
     objectStore,
     now: () => '2026-12-17T04:00:00.000Z',
+    enqueueIngest: async () => {},
     jira: {
       confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
-      confluencePage: async () => ({ id: '99', text: '服务：结算 见 SD-9' }),
+      confluencePage: async () => ({ id: '99', title: '超时排查', text: '服务：结算 见 SD-9', url: '/wiki/99' }),
     },
     bitbucket: {
       async changes() {
+        repositoryCalls += 1;
         return {
           pullRequests: [{ sourceObjectId: 'acme/app#4', summary: 'Fix timeout' }],
           commits: [],
@@ -1306,15 +2090,805 @@ test('manual compile stores repository changes and a monitor note, and hides a s
     context,
     payload: { kind: 'monitor', title: '连接池告警', text: '症状：超时' },
   });
+  await handlers.fetchConfluencePage({ context, payload: { id: '99' } });
+  await handlers.addSavedKnowledge({ context });
+  const compiled = await handlers.compileKnowledge({ context });
   const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
   const hidden = await handlers.getKnowledgeIntelligence({
     context: { installation: installed, access: { 'jsm.queue': true } },
   });
 
-  assert.equal(uploaded.engine.bitbucket, 'repository');
+  assert.match(uploaded.savedDocuments.find((item) => item.title === '连接池告警').excerpt, /症状：超时/);
+  assert.equal(repositoryCalls, 0);
+  assert.equal(compiled.engine.bitbucket, 'not_connected');
   assert.equal(stored.raw.some((item) => item.source === 'monitor'), true);
-  assert.equal(stored.pages.some((page) => page.pageId.startsWith('sources/bb-pull_request-')), true);
+  assert.equal(stored.pages.some((page) => page.pageId.startsWith('sources/bb-pull_request-')), false);
   assert.equal(stored.pages.some((page) => page.pageId === 'concepts/service-结算'), true);
   assert.equal(hidden.updates.some((item) => item.pageId === 'concepts/service-结算'), false);
   assert.equal(hidden.updates.some((item) => item.pageId === 'syntheses/PRB-7'), true);
+});
+
+test('a manual compile keeps a fetched confluence page saved and out of the corpus', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T06:00:00.000Z',
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+
+  await handlers.compileKnowledge({ context });
+  const fetched = await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  const compiled = await handlers.compileKnowledge({ context });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  const uploads = JSON.parse(await objectStore.get('csi-wiki-uploads'));
+
+  assert.equal(fetched.savedDocuments.find((item) => item.id === 'confluence-5603329').status, 'saved');
+  assert.equal(compiled.savedDocuments.find((item) => item.id === 'confluence-5603329').status, 'saved');
+  assert.equal(stored.raw.some((item) => item.id === 'confluence-5603329'), false);
+  assert.equal(uploads.documents.some((item) => item.id === 'confluence-5603329'), true);
+});
+
+test('compile marks corpus uploads compiled so a leftover already in the wiki can be deleted', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  await objectStore.put(
+    'csi-wiki-uploads',
+    JSON.stringify({
+      generation: 'stuck',
+      documents: [
+        {
+          id: 'upload-leftover',
+          source: 'upload',
+          title: '先前留下的测试文档',
+          text: '这是测试残留',
+          locator: 'upload:leftover',
+          status: 'processing',
+        },
+      ],
+    }),
+  );
+  await objectStore.put(
+    'csi-wiki-corpus',
+    JSON.stringify({
+      compiledAt: '2026-12-19T04:52:31.024Z',
+      trigger: 'upload',
+      raw: [
+        {
+          id: 'upload-leftover',
+          source: 'upload',
+          title: '先前留下的测试文档',
+          text: '这是测试残留',
+          locator: 'upload:leftover',
+        },
+      ],
+      pages: [],
+      hashes: {},
+    }),
+  );
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T06:00:00.000Z',
+  });
+  const context = { installation: installed };
+
+  const compiled = await handlers.compileKnowledge({ context });
+  const uploads = JSON.parse(await objectStore.get('csi-wiki-uploads'));
+  const deleted = await handlers.deleteKnowledgeSource({ context, payload: { id: 'upload-leftover' } });
+  const after = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(uploads.documents.find((item) => item.id === 'upload-leftover').status, 'compiled');
+  assert.equal(compiled.deleteRejected, undefined);
+  assert.equal(deleted.sourceDeleted, 'upload-leftover');
+  assert.equal(after.raw.some((item) => item.id === 'upload-leftover'), false);
+});
+
+test('fetching a confluence page already in the library says it is already there', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T07:30:00.000Z',
+    enqueueIngest: async () => {},
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+  const again = await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  const source = await readFile(path.join(root, 'frontend', 'KnowledgeIntelligence.jsx'), 'utf8');
+  const zh = JSON.parse(await readFile(path.join(root, '..', 'locales', 'zh-CN.json'), 'utf8'));
+
+  assert.equal(again.confluenceAlreadyInLibrary, true);
+  assert.equal(again.confluenceFetched, 'confluence-5603329');
+  assert.equal(again.savedDocuments.some((item) => item.id === 'confluence-5603329'), false);
+  assert.match(source, /confluenceFetched === `confluence-\$\{page\.id\}`/);
+  assert.match(source, /knowledge\.confluenceAlreadyInLibrary/);
+  assert.match(source, /knowledge\.confluenceInLibrary/);
+  assert.equal(zh.knowledge.confluenceAlreadyInLibrary, '这一篇已经在词条里。正文没有变化，所以没有再放进等待加入的资料。');
+  assert.equal(zh.knowledge.confluenceInLibrary, '已在词条');
+});
+
+test('fetching a new confluence page does not say it is already in the library', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T07:30:00.000Z',
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  const fetched = await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+
+  assert.equal(fetched.confluenceAlreadyInLibrary, false);
+  assert.equal(fetched.savedDocuments.find((item) => item.id === 'confluence-5603329').status, 'saved');
+});
+
+test('fetching an in-library confluence page whose text changed queues ingest', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  let pageText = '订单 API 返回 HTTP 504。';
+  let queuedTrigger = '';
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T08:00:00.000Z',
+    enqueueIngest: async (trigger) => {
+      queuedTrigger = trigger || 'upload';
+    },
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: pageText,
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+
+  pageText = '订单 API 返回 HTTP 504。先核对 Gateway 超时。';
+  queuedTrigger = '';
+  const again = await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  assert.equal(again.confluenceAlreadyInLibrary, false);
+  assert.equal(again.ingestQueued, true);
+  assert.equal(queuedTrigger, 'confluence');
+  assert.equal(
+    JSON.parse(await objectStore.get('csi-wiki-uploads')).documents.find((item) => item.id === 'confluence-5603329').status,
+    'processing',
+  );
+});
+
+test('an updated confluence page with the same title and text is not ingested again', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  let queued = 0;
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T08:00:00.000Z',
+    enqueueIngest: async () => {
+      queued += 1;
+    },
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+  const before = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  const result = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:updated:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+    enqueueIngest: async () => {
+      queued += 1;
+    },
+  });
+  const after = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(result.unchanged, true);
+  assert.equal(queued, 1);
+  assert.equal(after.compiledAt, before.compiledAt);
+  assert.equal(after.raw.find((item) => item.id === 'confluence-5603329').text, '订单 API 返回 HTTP 504。');
+});
+
+test('an updated confluence page with new text is ingested automatically', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T08:00:00.000Z',
+    enqueueIngest: async () => {},
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+
+  let queued = 0;
+  const result = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:updated:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    now: () => '2026-12-19T08:05:00.000Z',
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。先核对 Gateway 超时。',
+        url: '/wiki/5603329',
+      }),
+    },
+    enqueueIngest: async (trigger) => {
+      queued += 1;
+      assert.equal(trigger, 'confluence');
+    },
+  });
+  const waiting = JSON.parse(await objectStore.get('csi-wiki-uploads')).documents.find(
+    (item) => item.id === 'confluence-5603329',
+  );
+  assert.equal(result.queued, true);
+  assert.equal(queued, 1);
+  assert.equal(waiting.status, 'processing');
+  assert.match(waiting.text, /先核对 Gateway 超时/);
+
+  await ingestQueuedKnowledge({
+    context,
+    problemStore,
+    objectStore,
+    trigger: 'confluence',
+    now: () => '2026-12-19T08:05:00.000Z',
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  assert.equal(stored.trigger, 'confluence');
+  assert.match(stored.raw.find((item) => item.id === 'confluence-5603329').text, /先核对 Gateway 超时/);
+  assert.match(await objectStore.get('knowledge-base/raw/confluence-5603329.md'), /先核对 Gateway 超时/);
+});
+
+test('a confluence update that cannot be read keeps the previous snapshot', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T08:00:00.000Z',
+    enqueueIngest: async () => {},
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+
+  let queued = 0;
+  const failed = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:updated:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    jira: {
+      confluencePage: async () => {
+        throw new Error('unavailable');
+      },
+    },
+    enqueueIngest: async () => {
+      queued += 1;
+    },
+  });
+  const empty = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:updated:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    jira: {
+      confluencePage: async () => ({ id: '5603329', title: 'API Gateway 504 排查手册', text: '   ', url: '/wiki/5603329' }),
+    },
+    enqueueIngest: async () => {
+      queued += 1;
+    },
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(failed.kept, true);
+  assert.equal(empty.kept, true);
+  assert.equal(queued, 0);
+  assert.equal(stored.raw.find((item) => item.id === 'confluence-5603329').text, '订单 API 返回 HTTP 504。');
+});
+
+test('a confluence update whose ingest cannot be queued keeps the previous corpus', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T08:00:00.000Z',
+    enqueueIngest: async () => {},
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+
+  const result = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:updated:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    now: () => '2026-12-19T08:05:00.000Z',
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。先核对 Gateway 超时。',
+        url: '/wiki/5603329',
+      }),
+    },
+    enqueueIngest: async () => {
+      throw new Error('queue unavailable');
+    },
+  });
+  const waiting = JSON.parse(await objectStore.get('csi-wiki-uploads')).documents.find(
+    (item) => item.id === 'confluence-5603329',
+  );
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  const view = await handlers.getKnowledgeIntelligence({ context });
+
+  assert.equal(result.queued, false);
+  assert.equal(waiting.status, 'failed');
+  assert.equal(stored.raw.find((item) => item.id === 'confluence-5603329').text, '订单 API 返回 HTTP 504。');
+  assert.equal(view.savedDocuments.find((item) => item.id === 'confluence-5603329').status, 'failed');
+});
+
+async function ingestLibraryConfluencePage() {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T08:00:00.000Z',
+    enqueueIngest: async () => {},
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '5603329' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-5603329' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+  return { problemStore, objectStore, handlers, context };
+}
+
+test('a trashed confluence page is removed from the library and remembered for restore', async () => {
+  const { problemStore, objectStore, context } = await ingestLibraryConfluencePage();
+  await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:trashed:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(stored.raw.some((item) => item.id === 'confluence-5603329'), false);
+  assert.equal(stored.pages.some((page) => page.pageId === 'sources/confluence-5603329'), false);
+  assert.equal(await objectStore.get('knowledge-base/raw/confluence-5603329.md'), undefined);
+  assert.deepEqual(JSON.parse(await objectStore.get('csi-wiki-confluence-restore')).pageIds, ['5603329']);
+  assert.equal(stored.trigger, 'delete');
+});
+
+test('a deleted confluence page is removed from the library and remembered for restore', async () => {
+  const { problemStore, objectStore, context } = await ingestLibraryConfluencePage();
+  await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:deleted:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(stored.raw.some((item) => item.id === 'confluence-5603329'), false);
+  assert.equal(stored.pages.some((page) => page.pageId === 'sources/confluence-5603329'), false);
+  assert.equal(await objectStore.get('knowledge-base/raw/confluence-5603329.md'), undefined);
+  assert.deepEqual(JSON.parse(await objectStore.get('csi-wiki-confluence-restore')).pageIds, ['5603329']);
+  assert.equal(stored.trigger, 'delete');
+});
+
+test('a failed confluence delete keeps the source and does not write the restore list', async () => {
+  const { problemStore, objectStore, context } = await ingestLibraryConfluencePage();
+  const failingStore = {
+    get: (key) => objectStore.get(key),
+    delete: (key) => objectStore.delete(key),
+    put: async (key, body, contentType) => {
+      if (key === 'csi-wiki-corpus') {
+        throw new Error('corpus write failed');
+      }
+      return objectStore.put(key, body, contentType);
+    },
+  };
+  const failed = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:deleted:page', content: { id: '5603329' } },
+    context,
+    objectStore: failingStore,
+    problemStore,
+  });
+  const corpus = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+
+  assert.equal(failed.removed, false);
+  assert.equal(corpus.raw.some((item) => item.id === 'confluence-5603329'), true);
+  assert.equal(await objectStore.get('csi-wiki-confluence-restore'), undefined);
+});
+
+test('a restored confluence page on the restore list is fetched and ingested again', async () => {
+  const { problemStore, objectStore, context } = await ingestLibraryConfluencePage();
+  await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:deleted:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+  });
+
+  let queued = 0;
+  const result = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:restored:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    now: () => '2026-12-19T08:10:00.000Z',
+    jira: {
+      confluencePage: async () => ({
+        id: '5603329',
+        title: 'API Gateway 504 排查手册',
+        text: '订单 API 返回 HTTP 504。',
+        url: '/wiki/5603329',
+      }),
+    },
+    enqueueIngest: async (trigger) => {
+      queued += 1;
+      assert.equal(trigger, 'confluence');
+    },
+  });
+  assert.equal(result.queued, true);
+  assert.equal(queued, 1);
+
+  await ingestQueuedKnowledge({
+    context,
+    problemStore,
+    objectStore,
+    trigger: 'confluence',
+    now: () => '2026-12-19T08:10:00.000Z',
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  assert.equal(stored.raw.find((item) => item.id === 'confluence-5603329').text, '订单 API 返回 HTTP 504。');
+  assert.deepEqual(JSON.parse(await objectStore.get('csi-wiki-confluence-restore')).pageIds, []);
+});
+
+test('a restored confluence page that is not on the restore list is ignored', async () => {
+  const objectStore = createMemoryObjectStore();
+  let pageCalls = 0;
+  const result = await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:restored:page', content: { id: '5603329' } },
+    context: { installation: installed },
+    objectStore,
+    jira: {
+      confluencePage: async () => {
+        pageCalls += 1;
+        return { id: '5603329', title: '手册', text: '新正文', url: '/wiki/5603329' };
+      },
+    },
+  });
+  assert.equal(result.ignored, true);
+  assert.equal(pageCalls, 0);
+});
+
+test('a restored confluence page that cannot be read stays on the restore list', async () => {
+  const { problemStore, objectStore, context } = await ingestLibraryConfluencePage();
+  await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:deleted:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+  });
+  await handleConfluencePageEvent({
+    event: { eventType: 'avi:confluence:restored:page', content: { id: '5603329' } },
+    context,
+    objectStore,
+    problemStore,
+    jira: {
+      confluencePage: async () => {
+        throw new Error('unavailable');
+      },
+    },
+    enqueueIngest: async () => {},
+  });
+  const stored = JSON.parse(await objectStore.get('csi-wiki-corpus'));
+  assert.deepEqual(JSON.parse(await objectStore.get('csi-wiki-confluence-restore')).pageIds, ['5603329']);
+  assert.equal(stored.raw.some((item) => item.id === 'confluence-5603329'), false);
+});
+
+test('ingest queues again when a confluence snapshot changed during the run', async () => {
+  const { problemStore, objectStore, context } = await ingestLibraryConfluencePage();
+  const uploads = JSON.parse(await objectStore.get('csi-wiki-uploads'));
+  await objectStore.put(
+    'csi-wiki-uploads',
+    JSON.stringify({
+      ...uploads,
+      documents: uploads.documents.map((document) =>
+        document.id === 'confluence-5603329'
+          ? { ...document, text: '订单 API 返回 HTTP 504。第二版。', status: 'processing' }
+          : document,
+      ),
+    }),
+  );
+
+  let corpusReads = 0;
+  const watchingStore = {
+    put: (key, body, contentType) => objectStore.put(key, body, contentType),
+    delete: (key) => objectStore.delete(key),
+    get: async (key) => {
+      const value = await objectStore.get(key);
+      if (key === 'csi-wiki-corpus') {
+        corpusReads += 1;
+        if (corpusReads === 2) {
+          const current = JSON.parse(await objectStore.get('csi-wiki-uploads'));
+          await objectStore.put(
+            'csi-wiki-uploads',
+            JSON.stringify({
+              ...current,
+              documents: current.documents.map((document) =>
+                document.id === 'confluence-5603329'
+                  ? { ...document, text: '订单 API 返回 HTTP 504。第三版。', status: 'processing' }
+                  : document,
+              ),
+            }),
+          );
+        }
+      }
+      return value;
+    },
+  };
+
+  let queued = 0;
+  await ingestQueuedKnowledge({
+    context,
+    problemStore,
+    objectStore: watchingStore,
+    enqueueIngest: async (trigger) => {
+      queued += 1;
+      assert.equal(trigger, 'confluence');
+    },
+  });
+
+  assert.equal(queued, 1);
+  assert.equal(
+    JSON.parse(await objectStore.get('csi-wiki-uploads')).documents.find((item) => item.id === 'confluence-5603329').status,
+    'processing',
+  );
 });

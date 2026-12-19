@@ -51,6 +51,8 @@
       "sample_snapshot": "This ticket view is sample data from the service snapshot."
     },
     "similarTickets": "Similar tickets",
+    "bugs": "Known bugs",
+    "incidents": "Related incidents",
     "confluencePages": "Confluence pages",
     "permissionDenied": "Ticket is not visible",
     "permissionDeniedBody": "This account cannot read the ticket.",
@@ -60,6 +62,8 @@
     "notFound": "Ticket not found",
     "chooseTitle": "Choose a ticket",
     "chooseBody": "Open a ticket from the workspace. This page does not show an example ticket.",
+    "directoryBody": "Choose an open service-desk ticket. This page reads its text, similar tickets, and Confluence pages.",
+    "directoryEmpty": "The queue has no open tickets.",
     "noUnderstanding": "No problem understanding yet",
     "noUnderstandingBody": "This ticket does not yet have problem understanding, related evidence, or an analysis conclusion.",
     "description": "Problem description",
@@ -73,6 +77,10 @@
     "conclusion": "AI analysis conclusion",
     "viewRelated": "View related problem",
     "startAnalysis": "Start PRE analysis",
+    "candidateTitle": "An open problem has the same version and error",
+    "candidateBody": "{id} has the same version and error as this ticket. Linking waits for you to confirm. The app does not merge by customer name.",
+    "linkCandidate": "Link to the existing problem",
+    "createProblem": "Open a new problem",
     "recommendSolution": "Recommend a solution"
   },
   "problem": {
@@ -100,16 +108,35 @@
     "hypothesisTitle": "Hypothesis",
     "supportingId": "Supporting evidence id",
     "contradictingId": "Contradicting evidence id",
+    "impactScope": "Impact scope",
+    "confidence": "Confidence: low, medium, or high",
+    "confidenceBasis": "Why that confidence",
     "proposeHypothesis": "Propose hypothesis",
     "hypothesisRequired": "A hypothesis needs a title and supporting evidence.",
     "solutions": "Solutions",
     "solutionSummary": "Solution",
     "criteriaPlaceholder": "Validation criteria",
     "validationCriteria": "Validation criteria: {criteria}",
-    "criteriaRequired": "A solution needs a hypothesis and validation criteria.",
+    "riskPlaceholder": "Risk",
+    "executorPlaceholder": "Executor",
+    "rollbackPlaceholder": "Rollback",
+    "planRisk": "Risk: {risk}",
+    "planExecutor": "Executor: {executor}",
+    "planRollback": "Rollback: {rollback}",
+    "criteriaRequired": "A solution needs a hypothesis, validation criteria, risk, an executor, and a rollback.",
     "proposeSolution": "Propose solution",
+    "validationMethod": "Validation method",
+    "method": {
+      "support_confirmation": "Support confirmation",
+      "customer_confirmation": "Customer confirmation",
+      "test_result": "Test result"
+    },
+    "methodRequired": "Validation needs a method.",
     "validationPassed": "Validation passed",
     "validationFailed": "Validation failed",
+    "validationInconclusive": "Inconclusive",
+    "validationReview": "Needs human review",
+    "validationNeedsReview": "Validation needs another person to review. The hypothesis stays unconfirmed.",
     "actionFailed": "Could not update the investigation",
     "controlledActions": "Controlled actions",
     "actionItem": "{id}: {type} on {target} is {status}.",
@@ -118,6 +145,7 @@
     "reject": "Reject",
     "submitReview": "Submit for review",
     "requestPublication": "Request publication",
+    "close": "Close problem",
     "requestAction": "Request action",
     "actionSummary": "What this action does",
     "customerReplyNote": "After approval, a public reply is posted. Jira Service Management notifies the customer when public-comment notification is on and the customer has not turned notifications off. The app does not record whether the email arrived.",
@@ -148,7 +176,39 @@
     "suppliedByPerson": "Supplied by a person, not read from the ticket text",
     "readFromField": "Read from a ticket field",
     "gaps": "Evidence gaps",
+    "investigation": "Investigation cycle",
+    "advanceInvestigation": "Advance one investigation round",
+    "cancelTask": "Cancel task",
+    "investigationTask": "{id} {type}: {status}",
+    "investigationStatus": {
+      "Running": "Investigation running",
+      "AwaitingHuman": "Waiting for a person",
+      "Stopped": "Investigation stopped",
+      "SolutionExecuted": "Solution executed",
+      "Verified": "Verified, and the problem stays open"
+    },
+    "investigationTaskStatus": {
+      "Planned": "Planned",
+      "Running": "Running",
+      "Completed": "Completed",
+      "Failed": "Failed and can be retried",
+      "DeadLetter": "Retry limit reached",
+      "Cancelled": "Cancelled",
+      "AwaitingHuman": "Waiting for a person"
+    },
+    "investigationTaskType": {
+      "search_similar_tickets": "Search similar tickets",
+      "search_bugs": "Search known bugs",
+      "search_incidents": "Search incidents",
+      "search_knowledge": "Search knowledge",
+      "search_changes": "Search code changes",
+      "search_deployments": "Search deployments",
+      "collect_evidence": "Collect evidence",
+      "seek_contradiction": "Seek contradicting evidence",
+      "request_information": "Request information"
+    },
     "searchGap": "Search this gap",
+    "searchOpenGaps": "Search open gaps",
     "recordHit": "Record this hit",
     "declineHit": "Do not record",
     "pendingHit": "{id}: {summary}. This hit is not evidence until you record it.",
@@ -157,12 +217,19 @@
     "relation": {
       "reported_as": "Reported as",
       "correlation": "Correlation",
-      "references": "References"
+      "references": "References",
+      "similarity": "Similarity",
+      "dependency": "Dependency",
+      "affected_by": "Affected by"
     },
     "gap": {
       "linkTicket": {
         "open": "No ticket is linked yet.",
         "filled": "A ticket is linked."
+      },
+      "similarTicket": {
+        "open": "Similar tickets have not been searched. A hit is linked only after a person accepts it.",
+        "filled": "Another ticket is linked to this problem."
       },
       "collectEvidence": {
         "open": "No evidence is recorded yet.",
@@ -175,6 +242,10 @@
       "checkBug": {
         "open": "No known bug has been checked yet.",
         "filled": "A bug is recorded or linked. It is not a root cause."
+      },
+      "checkIncident": {
+        "open": "No historical incident has been checked yet.",
+        "filled": "An incident is recorded. It is not a root cause."
       },
       "seekContradiction": {
         "open": "This hypothesis has no contradicting evidence yet.",
@@ -216,6 +287,8 @@
     "notFound": "Problem not found",
     "chooseTitle": "Choose a problem",
     "chooseBody": "Open an investigation from a ticket. This page does not open an example problem.",
+    "directoryBody": "Choose a saved investigation. A new investigation starts from a ticket.",
+    "directoryEmpty": "No investigation is saved.",
     "heading": "Problem {id}",
     "notStarted": "Investigation has not started",
     "linkedWithSummary": "{summary} is linked to the customer, but there is no recoverable investigation snapshot yet.",
@@ -311,28 +384,106 @@
     "source": "Source",
     "status": "Status",
     "pipeline": "Knowledge pipeline",
-    "updates": "Pages compiled this time",
-    "empty": "No pages were compiled.",
+    "updates": "Pages written this time",
+    "empty": "No pages were written.",
     "metricRaw": "Raw documents",
+    "rawHeading": "Raw documents",
+    "rawEmpty": "This ingest has no raw documents.",
     "metricPages": "Wiki pages",
     "metricLinks": "Bidirectional links",
     "metricClaims": "Claims",
-    "compiled": "Compiled from source records",
-    "notCompiled": "Not compiled",
+    "compiled": "Ingested from source records",
+    "notCompiled": "Not ingested",
     "indexLive": "Retrieval uses BM25, TF-IDF, and a link graph. Dense vectors stay out until an embedding model is configured.",
     "indexLiveDense": "Retrieval uses BM25, TF-IDF, the link graph, and dense vectors.",
-    "notCompiledBody": "Opening this page does not compile. Use the compile button, or wait for the hourly run. The hourly run only refreshes saved investigations, uploaded documents, and recorded pull requests.",
-    "noCorpusBody": "This compile found no investigations, uploads, or recorded pull requests.",
-    "compiledAt": "Last compile: {at}, trigger: {trigger}.",
-    "compile": "Compile now",
-    "uploadTitle": "Add a source document",
+    "notCompiledBody": "Opening this page does not ingest. Save a source, then add it to the knowledge base.",
+    "ingestBody": "Choose a source and save it. Saved sources wait in the list below. A source becomes a page only after you add it.",
+    "noCorpusBody": "This ingest found no investigations, uploads, or recorded pull requests.",
+    "compiledAt": "Last ingest: {at}, trigger: {trigger}.",
+    "confluenceTitle": "Fetch from Confluence",
+    "confluenceHint": "Leave the title empty to list every page you can see. Each screen shows 25 pages. Search shows titles and excerpts. Fetch saves only the page you choose.",
+    "confluenceRange": "{from}–{to} of {total}",
+    "confluencePrev": "Previous",
+    "confluenceNext": "Next",
+    "confluenceQuery": "Page title",
+    "confluenceSearch": "Search",
+    "confluenceFetch": "Fetch this page",
+    "confluenceFetching": "Fetching",
+    "confluenceInLibrary": "Already in library",
+    "confluenceSaved": "Saved",
+    "confluenceSavedHint": "This page is now in the waiting list below.",
+    "confluenceEmpty": "No matching pages.",
+    "confluenceRejectedTitle": "Confluence was not fetched",
+    "confluenceRejected": {
+      "permission": "This account cannot search Confluence.",
+      "empty": "This page had no text, so it was not saved.",
+      "unavailable": "Confluence did not return a result."
+    },
+    "confluenceAlreadyInLibrary": "This page is already in the library. The text has not changed, so it was not added to the waiting list.",
+    "lintNow": "Run Lint",
+    "lintRunHeading": "Run now",
+    "lintScheduleHeading": "Daily Lint",
+    "lintResultHeading": "Lint results",
+    "lintHour": "Daily Lint time (UTC)",
+    "lintSchedule": "Semantic Lint runs once a day at {hour} UTC.",
+    "lintLast": "Last Lint: {at}, trigger: {trigger}.",
+    "lintNever": "Semantic Lint has not run yet.",
+    "lintStale": "An ingest finished after the last Lint. The results below describe the pages from that Lint.",
+    "lintNeedsCorpus": "Lint did not run because nothing has been ingested yet.",
+    "lintHourRejected": "Choose an hour from 0 through 23.",
+    "tab": {
+      "sources": "Sources",
+      "library": "Pages",
+      "search": "Search",
+      "lint": "Lint"
+    },
+    "uploadTitle": "Choose a source",
+    "entryHint": "Choose Confluence, upload, or text. Saving keeps the source in the list below and does not ingest it yet.",
+    "entry": {
+      "confluence": "Confluence",
+      "upload": "Upload",
+      "text": "Text"
+    },
     "uploadName": "Title",
     "uploadBody": "Text",
-    "uploadSubmit": "Save and compile",
-    "uploadFile": "Upload a text file",
-    "uploadFileDescription": "Accepts .txt, .md, .csv, and .log. The file text is stored as a raw source.",
+    "saveUpload": "Save file",
+    "saveText": "Save text",
+    "uploadFile": "Choose a file",
+    "uploadFileDescription": "Accepts .txt, .md, .csv, .log, and .pdf. Choosing a file does not save it or ingest it. A PDF is stored only after its text is extracted. One request cannot exceed 500KB.",
+    "textFormat": "The title and body are plain text. Markdown, logs, or ordinary paragraphs are stored as written and are not formatted here.",
+    "textCount": "{count} characters entered",
+    "selectedFile": "Selected {name}",
+    "clearSelected": "Clear selection",
+    "addSourceEmpty": "Choose a file, or enter a title and some text.",
+    "savedHeading": "Waiting to be added",
+    "savedEmpty": "No sources are waiting to be added. Sources already added are on the Pages tab.",
+    "savedKind": {
+      "upload": "Upload",
+      "text": "Text",
+      "confluence": "Confluence"
+    },
+    "savedStatus": {
+      "saved": "Saved",
+      "processing": "Adding to the knowledge base",
+      "failed": "Could not add",
+      "compiled": "Added"
+    },
+    "addToKnowledge": "Add to the knowledge base",
+    "addThis": "Add this source",
+    "delete": "Delete",
+    "deleteRejected": {
+      "processing": "This source is being added. Delete it after that finishes or fails.",
+      "kept": "Investigations, tickets, and recorded code changes stay in the knowledge base."
+    },
+    "nothingToAdd": "There is no saved source waiting to be added.",
+    "uploadQueued": "Sources are being added to the knowledge base. They appear in the knowledge base when finished.",
+    "ingestNotQueued": "The sources are still in the saved list. Adding did not start. Press the button again.",
+    "uploadRejectedTitle": "This source was not saved",
+    "pdfUnreadable": "No text could be read. It may be a scan, encrypted, or damaged. Paste the text and save it instead.",
+    "payloadTooLarge": "This submission is over the 500KB page-call limit, so it was not sent or saved.",
+    "objectTooLarge": "Saved uploads share one object, and that object cannot exceed 1GB. This source was not saved.",
     "stepRaw": "Raw documents",
-    "stepCompile": "Compiled pages",
+    "stepCompile": "Wiki pages",
     "stepClaims": "Claims",
     "stepLinks": "Links",
     "stepIndex": "Retrieval index",
@@ -340,7 +491,7 @@
     "stepIndexLive": "BM25, TF-IDF, and the link graph, then a separate rerank",
     "stepIndexDense": "BM25, H2 dense vectors, and the link graph, then a separate rerank",
     "stepNotRun": "Not run",
-    "pageActive": "Compiled",
+    "pageActive": "Ingested",
     "pageStale": "Missing from the latest fetch",
     "pageRevalidated": "Source returned and this page was revalidated",
     "pageSuperseded": "Replaced by a newer page body",
@@ -348,12 +499,16 @@
     "claimRecorded": "Recorded, not a verified fact",
     "claimConfirmed": "Confirmed hypothesis",
     "claimUnconfirmed": "Unconfirmed hypothesis",
-    "searchTitle": "Search compiled pages",
+    "searchTitle": "Search ingested pages",
     "query": "Query",
     "search": "Search",
     "trigger": {
       "manual": "manual",
-      "schedule": "hourly"
+      "schedule": "hourly",
+      "upload": "add to knowledge base",
+      "delete": "delete",
+      "publish": "publish knowledge",
+      "confluence": "Confluence update"
     },
     "bitbucket": {
       "repository": "Code changes come from Bitbucket pull requests, commits, and deployments that match the issue key.",
@@ -367,7 +522,7 @@
       "external": "External"
     },
     "vector": {
-      "dense": "This compile stored dense vectors.",
+      "dense": "This ingest stored dense vectors.",
       "bge-m3": "Dense vectors come from Cloudflare bge-m3. Pages and queries use the same model.",
       "bge-m3-vectorize": "Dense vectors come from Cloudflare bge-m3. Nearest-neighbor search uses the Vectorize index csi-wiki. Pages keep the vector id and do not store the vector itself.",
       "gemini-embedding-2": "Dense vectors come from gemini-embedding-2. On the free tier Google may use this text to improve its products, so ticket and Confluence text should use a paid key.",
@@ -375,7 +530,7 @@
     },
     "lexical": {
       "postings": "Keywords use the Forge SQL postings table wiki_postings, and links use wiki_links. Search reads terms and edges instead of tokenizing every page again.",
-      "memory": "Keywords and links are still scored in memory. The next compile writes the postings table and the link table."
+      "memory": "Keywords and links are still scored in memory. The next ingest writes the postings table and the link table."
     },
     "compiler": {
       "llama": "Ingest, query routing, and lint use Cloudflare Llama 3.3 70B. Without credentials those steps make no request.",
@@ -392,10 +547,10 @@
     "writeBack": "Save as a synthesis page",
     "writeBackAccepted": "Saved as a synthesis page and labeled as not a verified fact.",
     "reason": {
-      "jsm_not_connected": "The app is not installed, so there is no compiled wiki to search.",
-      "permission_denied": "This account cannot read the queue, so knowledge was not compiled.",
-      "no_corpus": "There are no investigation records to compile.",
-      "not_compiled": "Nothing has been compiled yet. Opening the page does not compile."
+      "jsm_not_connected": "The app is not installed, so there is no ingested wiki to search.",
+      "permission_denied": "This account cannot read the queue, so knowledge was not ingested.",
+      "no_corpus": "There are no investigation records to ingest.",
+      "not_compiled": "Nothing has been ingested yet. Opening the page does not ingest."
     }
   },
   "workspace": {
@@ -452,7 +607,7 @@
       "keyword": "Keyword index, searched in the app",
       "vector": "Term-hash vector. Tokens are mapped into 64 bins and compared with cosine. This is not a neural embedding.",
       "graph": "String-contains edges. Search walks one stored hop. This graph is not parsed from wiki links.",
-      "wiki": "Compiled wiki. BM25, TF-IDF, and a link graph. There is no neural embedder."
+      "wiki": "Ingested wiki. BM25, TF-IDF, and a link graph. There is no neural embedder."
     },
     "storage": {
       "adapter": "Replaceable",
@@ -482,9 +637,12 @@
     "metricClusters": "Similar clusters",
     "metricLinks": "Links",
     "clusters": "Similar tickets and problems",
+    "clusterNote": "Each group is listed on its own. The title is the words shared by that group.",
+    "clusterGroup": "Group {index} · {terms}",
     "noClusters": "No tickets or problems are similar enough.",
     "links": "Incidents, tickets, and bugs",
     "link": "{from} and {to}: {relation}",
+    "selfLink": "{id} is recorded as its own incident evidence",
     "noLinks": "No saved incident links.",
     "duplicates": "Repeated sources",
     "duplicate": "{kind} {id} appears on more than one problem.",
@@ -493,7 +651,8 @@
     "timelineNote": "The order comes from saved problem ids and evidence, not from when the incident happened.",
     "timelineItem": "{id}: {summary}",
     "noTimeline": "No saved incident records.",
-    "components": "Components",
+    "components": "Project groups",
+    "componentsNote": "Grouped by Jira project. The project name comes from the queued tickets.",
     "versionUnknown": "No product version is recorded.",
     "customerUnknown": "Queue tickets have no customer id. Affected customers stay on Customer 360.",
     "noComponents": "Queue tickets have no project, so no component is shown.",
@@ -516,6 +675,10 @@
     }
   },
   "Confirmed": "Confirmed",
+  "Closed": "Closed",
+  "Requires Human Review": "Requires Human Review",
+  "Inconclusive": "Inconclusive",
+  "Validation needs another person to review. The hypothesis stays unconfirmed.": "Validation needs another person to review. The hypothesis stays unconfirmed.",
   "placeholder": {
     "back": "Back to workspace"
   }

@@ -33,11 +33,8 @@ export function createBitbucketClient({
       let workspaces;
       try {
         workspaces = await workspacesFor(requestBitbucket, urlRoute);
-      } catch (error) {
-        if (unavailable(error)) {
-          return emptyChanges();
-        }
-        throw error;
+      } catch {
+        return emptyChanges();
       }
       const pullRequests = [];
       const commits = [];
@@ -107,11 +104,8 @@ async function repositoriesFor(requestBitbucket, urlRoute, workspace) {
       }))
       .filter((item) => item.slug)
       .slice(0, REPO_LIMIT);
-  } catch (error) {
-    if (unavailable(error)) {
-      return [];
-    }
-    throw error;
+  } catch {
+    return [];
   }
 }
 
@@ -126,11 +120,8 @@ async function pullRequestsFor(requestBitbucket, urlRoute, repository, query) {
       sourceObjectId: `${repository.fullName}#${item.id}`,
       summary: [item.title, item.state].filter(Boolean).join(' · '),
     }));
-  } catch (error) {
-    if (unavailable(error) || error?.status === 400) {
-      return [];
-    }
-    throw error;
+  } catch {
+    return [];
   }
 }
 
@@ -148,11 +139,8 @@ async function commitsFor(requestBitbucket, urlRoute, repository, issueKey) {
         summary: String(item.message ?? '').split('\n')[0],
         commitHash: item.hash,
       }));
-  } catch (error) {
-    if (unavailable(error)) {
-      return [];
-    }
-    throw error;
+  } catch {
+    return [];
   }
 }
 
@@ -169,11 +157,8 @@ async function deploymentsFor(requestBitbucket, urlRoute, repository, issueKey, 
         sourceObjectId: `${repository.fullName}:${item.environment?.name || 'environment'}:${item.uuid}`,
         summary: [item.environment?.name, item.state?.name, item.release?.name].filter(Boolean).join(' · '),
       }));
-  } catch (error) {
-    if (unavailable(error)) {
-      return [];
-    }
-    throw error;
+  } catch {
+    return [];
   }
 }
 
@@ -196,8 +181,4 @@ async function send(requestBitbucket, url) {
     throw error;
   }
   return response.json();
-}
-
-function unavailable(error) {
-  return error?.status === 401 || error?.status === 403 || error?.status === 404;
 }

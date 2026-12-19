@@ -93,3 +93,11 @@ test('a forbidden workspace list is an empty change set', async () => {
   assert.equal(calls, 1);
   assert.deepEqual(await client.changes('not a key'), { pullRequests: [], commits: [], deployments: [] });
 });
+
+test('a failed bitbucket request is an empty change set', async () => {
+  const client = createBitbucketClient({
+    route,
+    requestBitbucket: async () => response(500, {}),
+  });
+  assert.deepEqual(await client.changes('SD-9'), { pullRequests: [], commits: [], deployments: [] });
+});

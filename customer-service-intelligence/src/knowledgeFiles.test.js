@@ -42,6 +42,7 @@ test('schema, lint report, raw text, and wiki pages are object store documents',
   }
 
   assert.match(byKey.get(SCHEMA_KEY), /一份词条只写一个主题/);
+  assert.doesNotMatch(byKey.get(SCHEMA_KEY), /编译/);
   assert.match(byKey.get(LINT_REPORT_KEY), /entities\/missing/);
   assert.match(byKey.get(LINT_REPORT_KEY), /两处超时结论不一致/);
   assert.match(byKey.get('knowledge-base/wiki/sources/PRB-7.md'), /page_id: sources\/PRB-7/);

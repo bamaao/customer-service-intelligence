@@ -19,6 +19,7 @@ export function projectIncidentView({ vectorPayload, graphPayload, problems = []
       from: edge.from,
       to: edge.to,
       relation: edge.relation,
+      ...(edge.from === edge.to ? { self: true } : {}),
       ...(edge.problemId ? { problemId: edge.problemId } : {}),
     }))
     .sort((left, right) =>
@@ -68,7 +69,7 @@ function corpusDocuments(problems, issues) {
       id: issue.key,
       source: 'jsm_ticket',
       title: issue.summary || issue.key,
-      text: `${issue.summary || ''} ${issue.project || ''}`.trim(),
+      text: issue.summary || issue.key,
     });
   }
   for (const problem of problems) {

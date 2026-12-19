@@ -31,18 +31,29 @@ modules:
   objectStore:
     - key: csi-objects
       storageClass: standard
+  consumer:
+    - key: wiki-ingest-consumer
+      queue: wiki-ingest
+      function: wikiIngest
   scheduledTrigger:
     - key: sql-migration
       function: sqlMigration
       interval: hour
-    - key: knowledge-compile
-      function: knowledgeCompile
+    - key: knowledge-lint
+      function: knowledgeLint
       interval: hour
   trigger:
     - key: issue-created
       function: issueCreated
       events:
         - avi:jira:created:issue
+    - key: confluence-page-changed
+      function: confluencePageEvent
+      events:
+        - avi:confluence:updated:page
+        - avi:confluence:trashed:page
+        - avi:confluence:deleted:page
+        - avi:confluence:restored:page
   function:
     - key: resolver
       handler: index.handler
@@ -50,8 +61,13 @@ modules:
       handler: migration.runMigration
     - key: issueCreated
       handler: index.onIssueCreated
-    - key: knowledgeCompile
-      handler: index.onKnowledgeSchedule
+    - key: knowledgeLint
+      handler: index.onKnowledgeLint
+    - key: wikiIngest
+      handler: index.onWikiIngest
+      timeoutSeconds: 900
+    - key: confluencePageEvent
+      handler: index.onConfluencePageEvent
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -71,6 +87,8 @@ permissions:
     - write:jira-work
     - search:confluence
     - read:confluence-content.all
+    - read:confluence-content.summary
+    - read:page:confluence
     - write:confluence-content
     - write:servicedesk-request
   external:

@@ -9,7 +9,7 @@ import { createActionWriter, createJiraClient } from './jiraClient.js';
 import { createForgeObjectStore } from './objectStore.js';
 import { createSqlProblemStore } from './problemSql.js';
 import { recordIntake } from './issueIntake.js';
-import { compileScheduledKnowledge, createReadHandlers } from './readModel.js';
+import { createReadHandlers, handleConfluencePageEvent, ingestQueuedKnowledge, runScheduledLint } from './readModel.js';
 
 const jira = createJiraClient();
 const bitbucket = createBitbucketClient();
@@ -22,16 +22,51 @@ const model = createCompilerClient({ fetch, env: process.env });
 
 export const onIssueCreated = (event) => recordIntake(problemStore, event);
 
-export const onKnowledgeSchedule = (event) =>
-  compileScheduledKnowledge({
+export const onKnowledgeLint = (event) =>
+  runScheduledLint({
     context: event?.context?.installContext || event?.context?.installation || event?.context?.cloudId ? event.context : null,
+    objectStore,
+    model,
+  });
+
+export const onWikiIngest = (event, context) =>
+  ingestQueuedKnowledge({
+    context: backgroundContext(event, context),
     problemStore,
     objectStore,
     embedder,
     vectorIndex,
     wikiIndex,
     model,
+    bitbucket,
+    enqueueIngest: enqueueWikiIngest,
+    trigger: event?.body?.trigger || event?.trigger,
   });
+
+export const onConfluencePageEvent = (event, context) =>
+  handleConfluencePageEvent({
+    event,
+    context: backgroundContext(event, context),
+    objectStore,
+    jira,
+    problemStore,
+    enqueueIngest: enqueueWikiIngest,
+  });
+
+async function enqueueWikiIngest(trigger = 'upload') {
+  const { Queue } = await import('@forge/events');
+  await new Queue({ key: 'wiki-ingest' }).push({ body: { trigger } });
+}
+
+function backgroundContext(event, context) {
+  if (context?.installContext || context?.installation || context?.cloudId) {
+    return context;
+  }
+  if (event?.context?.installContext || event?.context?.installation || event?.context?.cloudId) {
+    return event.context;
+  }
+  return context || null;
+}
 
 export const handler = makeResolver(
   createReadHandlers({
@@ -44,5 +79,6 @@ export const handler = makeResolver(
     wikiIndex,
     model,
     actionWriter: createActionWriter(jira),
+    enqueueIngest: enqueueWikiIngest,
   }),
 );

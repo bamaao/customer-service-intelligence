@@ -8,6 +8,7 @@ import {
   List,
   ListItem,
   Lozenge,
+  Pressable,
   SectionMessage,
   SectionMessageAction,
   Spinner,
@@ -105,7 +106,92 @@ const EvidenceList = ({ items }) => {
   );
 };
 
-export const TicketIntelligence = ({ ticketKey }) => {
+const TicketDirectory = () => {
+  const { navigate } = useAppNavigation();
+  const { text } = useText();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setError(null);
+    setData(null);
+    invoke('getServiceWorkspace')
+      .then((result) => {
+        if (active) {
+          setData(result);
+        }
+      })
+      .catch((caught) => {
+        if (!active) {
+          return;
+        }
+        setError(caught instanceof Error ? caught.message : text('ticket.couldNotLoad'));
+      });
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
+
+  if (error) {
+    return (
+      <SectionMessage
+        appearance="error"
+        title={text('ticket.unavailable')}
+        actions={
+          <SectionMessageAction onClick={() => setReloadKey((value) => value + 1)}>
+            {text('common.retry')}
+          </SectionMessageAction>
+        }
+      >
+        <Text>{error}</Text>
+      </SectionMessage>
+    );
+  }
+
+  if (!data) {
+    return <Spinner size="large" label={text('ticket.loading')} />;
+  }
+
+  if (data.source?.kind === 'unavailable') {
+    return (
+      <Stack space="space.200">
+        <Heading size="medium" as="h1">
+          {text('nav.ticketIntelligence')}
+        </Heading>
+        <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+          <Text>{text(`workspace.blocked.${data.source.reason}`)}</Text>
+        </SectionMessage>
+      </Stack>
+    );
+  }
+
+  const tickets = Array.isArray(data.tickets) ? data.tickets : [];
+  return (
+    <Stack space="space.200">
+      <Heading size="medium" as="h1">
+        {text('nav.ticketIntelligence')}
+      </Heading>
+      <Text>{text('ticket.directoryBody')}</Text>
+      {tickets.length ? (
+        <List type="unordered">
+          {tickets.map((ticket) => (
+            <ListItem key={ticket.key}>
+              <Pressable onClick={() => navigate(`/ticket-intelligence/${encodeURIComponent(ticket.key)}`)}>
+                <Text color="color.link">{`${ticket.key} · ${text(ticket.summary)}`}</Text>
+              </Pressable>
+            </ListItem>
+          ))}
+        </List>
+      ) : (
+        <Text>{text('ticket.directoryEmpty')}</Text>
+      )}
+    </Stack>
+  );
+};
+
+const TicketDetail = ({ ticketKey }) => {
   const { navigate } = useAppNavigation();
   const { text } = useText();
   const [data, setData] = useState(null);
@@ -196,6 +282,9 @@ export const TicketIntelligence = ({ ticketKey }) => {
   const hasBody =
     sections.description || sections.understanding || sections.evidence || sections.conclusion;
   const canContinue = Boolean(ticket.problemId) || data.source?.kind === 'jsm';
+  const ticketContext = Array.isArray(ticket.context)
+    ? ticket.context.filter((item) => item?.label && item?.value).map((item) => ({ label: item.label, value: item.value }))
+    : [];
   const openInvestigation = () => {
     if (ticket.problemId) {
       navigate(`/problem-resolution/${ticket.problemId}`);
@@ -206,12 +295,20 @@ export const TicketIntelligence = ({ ticketKey }) => {
       ticketKey: ticket.key,
       summary: ticket.summary,
       description: ticket.description || '',
-      context: Array.isArray(ticket.context)
-        ? ticket.context.filter((item) => item?.label && item?.value).map((item) => ({ label: item.label, value: item.value }))
-        : [],
+      context: ticketContext,
     }).then((result) => {
       if (result?.found && result.source?.kind === 'sql') {
         navigate(`/problem-resolution/PRB-${ticket.key}`);
+      }
+    });
+  };
+  const linkCandidate = () => {
+    invoke('linkProblemTicket', {
+      problemId: ticket.candidateProblemId,
+      ticketKey: ticket.key,
+    }).then((result) => {
+      if (result?.found && result.source?.kind === 'sql') {
+        navigate(`/problem-resolution/${ticket.candidateProblemId}`);
       }
     });
   };
@@ -230,7 +327,21 @@ export const TicketIntelligence = ({ ticketKey }) => {
   return (
     <Stack space="space.300">
       <TicketHeader ticket={ticket} />
-      {canContinue && !sections.conclusion ? (
+      {ticket.candidateProblemId && !ticket.problemId ? (
+        <SectionMessage appearance="information" title={text('ticket.candidateTitle')}>
+          <Stack space="space.100">
+            <Text>{text('ticket.candidateBody', { id: ticket.candidateProblemId })}</Text>
+            <Inline space="space.100">
+              <Button appearance="primary" onClick={linkCandidate}>
+                {text('ticket.linkCandidate')}
+              </Button>
+              <Button appearance="default" onClick={openInvestigation}>
+                {text('ticket.createProblem')}
+              </Button>
+            </Inline>
+          </Stack>
+        </SectionMessage>
+      ) : canContinue && !sections.conclusion ? (
         <Button appearance="primary" onClick={openInvestigation}>
           {text('ticket.startAnalysis')}
         </Button>
@@ -283,4 +394,11 @@ export const TicketIntelligence = ({ ticketKey }) => {
       ) : null}
     </Stack>
   );
+};
+
+export const TicketIntelligence = ({ ticketKey }) => {
+  if (!ticketKey) {
+    return <TicketDirectory />;
+  }
+  return <TicketDetail ticketKey={ticketKey} />;
 };

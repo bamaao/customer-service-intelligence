@@ -137,10 +137,17 @@ export const ProblemResolution = ({ problemId }) => {
   const [evidenceKey, setEvidenceKey] = useState('');
   const [evidenceSummary, setEvidenceSummary] = useState('');
   const [hypothesisTitle, setHypothesisTitle] = useState('');
+  const [impactScope, setImpactScope] = useState('');
+  const [confidence, setConfidence] = useState('');
+  const [confidenceBasis, setConfidenceBasis] = useState('');
   const [supportingId, setSupportingId] = useState('');
   const [contradictingId, setContradictingId] = useState('');
   const [solutionSummary, setSolutionSummary] = useState('');
   const [validationCriteria, setValidationCriteria] = useState('');
+  const [solutionRisk, setSolutionRisk] = useState('');
+  const [solutionExecutor, setSolutionExecutor] = useState('');
+  const [solutionRollback, setSolutionRollback] = useState('');
+  const [validationMethod, setValidationMethod] = useState('');
   const [actionError, setActionError] = useState('');
   const [actionType, setActionType] = useState('jsm_note');
   const [confirmer, setConfirmer] = useState('');
@@ -221,6 +228,30 @@ export const ProblemResolution = ({ problemId }) => {
       });
   };
 
+  if (!problemId && Array.isArray(data.problems)) {
+    return (
+      <Stack space="space.200">
+        <Heading size="medium" as="h1">
+          {text('nav.problemResolution')}
+        </Heading>
+        <Text>{text('problem.directoryBody')}</Text>
+        {data.problems.length ? (
+          <List type="unordered">
+            {data.problems.map((item) => (
+              <ListItem key={item.id}>
+                <Pressable onClick={() => navigate(`/problem-resolution/${encodeURIComponent(item.id)}`)}>
+                  <Text color="color.link">{`${item.id} · ${text(item.summary)}`}</Text>
+                </Pressable>
+              </ListItem>
+            ))}
+          </List>
+        ) : (
+          <Text>{text('problem.directoryEmpty')}</Text>
+        )}
+      </Stack>
+    );
+  }
+
   if (data.source?.kind === 'unavailable') {
     const choose = data.reason === 'problem_id_required';
     return (
@@ -295,7 +326,16 @@ export const ProblemResolution = ({ problemId }) => {
           <Heading size="medium" as="h1">
             {text('problem.heading', { id: problem.id })}
           </Heading>
-          <Lozenge appearance="information">{text(problem.status)}</Lozenge>
+          <Inline space="space.100" alignBlock="center">
+            <Lozenge appearance="information">{text(problem.status)}</Lozenge>
+            {persisted &&
+            problem.status !== 'Closed' &&
+            problem.knowledge?.some((item) => item.status === 'Published' && item.body) ? (
+              <Button appearance="primary" onClick={() => run('closeProblem', { problemId })}>
+                {text('problem.close')}
+              </Button>
+            ) : null}
+          </Inline>
         </Inline>
         <Inline space="space.050" alignBlock="center" shouldWrap>
           <Text color="color.text.subtle">{text('problem.relatedTickets')}</Text>
@@ -369,11 +409,49 @@ export const ProblemResolution = ({ problemId }) => {
         </Stack>
       </Box>
 
+      {problem.investigation ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.investigation')}
+          </Heading>
+          <Text>{text(`problem.investigationStatus.${problem.investigation.status}`)}</Text>
+          {(problem.investigation.tasks || []).map((task) => (
+            <Inline key={task.id} space="space.100" alignBlock="center" shouldWrap>
+              <Text>
+                {text('problem.investigationTask', {
+                  id: task.id,
+                  type: text(`problem.investigationTaskType.${task.taskType}`),
+                  status: text(`problem.investigationTaskStatus.${task.status}`),
+                })}
+              </Text>
+              {persisted && task.status !== 'Completed' && task.status !== 'DeadLetter' && task.status !== 'Cancelled' ? (
+                <Button appearance="subtle" onClick={() => run('cancelInvestigationTask', { problemId, taskId: task.id })}>
+                  {text('problem.cancelTask')}
+                </Button>
+              ) : null}
+            </Inline>
+          ))}
+          {persisted ? (
+            <Button appearance="primary" onClick={() => run('advanceInvestigation', { problemId })}>
+              {text('problem.advanceInvestigation')}
+            </Button>
+          ) : null}
+        </Stack>
+      ) : null}
+
       {problem.gaps?.length ? (
         <Stack space="space.150">
           <Heading size="small" as="h2">
             {text('problem.gaps')}
           </Heading>
+          {persisted &&
+          problem.gaps.some(
+            (gap) => gap.status === 'Open' && gap.kind !== 'human_confirmation' && gap.kind !== 'request_information',
+          ) ? (
+            <Button appearance="primary" onClick={() => run('searchOpenGaps', { problemId })}>
+              {text('problem.searchOpenGaps')}
+            </Button>
+          ) : null}
           {problem.gaps.map((gap) => {
             const pending = (problem.gapHits || []).filter((hit) => hit.gapId === gap.id && hit.decision === 'pending');
             return (
@@ -505,15 +583,53 @@ export const ProblemResolution = ({ problemId }) => {
                 <Text>
                   {text('problem.validationCriteria', { criteria: text(plan.validationCriteria) })}
                 </Text>
-                {persisted ? (
-                  <Inline space="space.100">
-                    <Button appearance="primary" onClick={() => run('recordProblemValidation', { problemId, planId: plan.id, result: 'Passed' })}>
-                      {text('problem.validationPassed')}
-                    </Button>
-                    <Button appearance="warning" onClick={() => run('recordProblemValidation', { problemId, planId: plan.id, result: 'Failed' })}>
-                      {text('problem.validationFailed')}
-                    </Button>
-                  </Inline>
+                {plan.risk ? <Text>{text('problem.planRisk', { risk: text(plan.risk) })}</Text> : null}
+                {plan.executor ? <Text>{text('problem.planExecutor', { executor: text(plan.executor) })}</Text> : null}
+                {plan.rollback ? <Text>{text('problem.planRollback', { rollback: text(plan.rollback) })}</Text> : null}
+                {plan.validationMethod ? (
+                  <Text>{text('problem.method.' + plan.validationMethod)}</Text>
+                ) : null}
+                {persisted && plan.validationStatus !== 'Passed' ? (
+                  <Stack space="space.100">
+                    <Inline space="space.100" shouldWrap>
+                      {['support_confirmation', 'customer_confirmation', 'test_result'].map((method) => (
+                        <Button
+                          key={method}
+                          appearance={validationMethod === method ? 'primary' : 'default'}
+                          onClick={() => setValidationMethod(method)}
+                        >
+                          {text('problem.method.' + method)}
+                        </Button>
+                      ))}
+                    </Inline>
+                    <Inline space="space.100" shouldWrap>
+                      {[
+                        ['Passed', 'problem.validationPassed', 'primary'],
+                        ['Failed', 'problem.validationFailed', 'warning'],
+                        ['Inconclusive', 'problem.validationInconclusive', 'default'],
+                        ['Requires Human Review', 'problem.validationReview', 'default'],
+                      ].map(([result, label, appearance]) => (
+                        <Button
+                          key={result}
+                          appearance={appearance}
+                          onClick={() => {
+                            if (!validationMethod) {
+                              setActionError(text('problem.methodRequired'));
+                              return;
+                            }
+                            run('recordProblemValidation', {
+                              problemId,
+                              planId: plan.id,
+                              result,
+                              method: validationMethod,
+                            });
+                          }}
+                        >
+                          {text(label)}
+                        </Button>
+                      ))}
+                    </Inline>
+                  </Stack>
                 ) : null}
               </Stack>
             </Box>
@@ -720,6 +836,21 @@ export const ProblemResolution = ({ problemId }) => {
                 placeholder={text('problem.contradictingId')}
                 onChange={(event) => setContradictingId(event.target.value)}
               />
+              <Textfield
+                value={impactScope}
+                placeholder={text('problem.impactScope')}
+                onChange={(event) => setImpactScope(event.target.value)}
+              />
+              <Textfield
+                value={confidence}
+                placeholder={text('problem.confidence')}
+                onChange={(event) => setConfidence(event.target.value)}
+              />
+              <Textfield
+                value={confidenceBasis}
+                placeholder={text('problem.confidenceBasis')}
+                onChange={(event) => setConfidenceBasis(event.target.value)}
+              />
               <Button
                 appearance="default"
                 onClick={() => {
@@ -734,6 +865,9 @@ export const ProblemResolution = ({ problemId }) => {
                     title,
                     supportingEvidenceIds,
                     contradictingEvidenceIds: contradictingId.trim() ? [contradictingId.trim()] : [],
+                    impactScope: impactScope.trim(),
+                    confidence: confidence.trim(),
+                    confidenceBasis: confidenceBasis.trim(),
                   }).then((saved) => {
                     if (!saved) {
                       return;
@@ -741,6 +875,9 @@ export const ProblemResolution = ({ problemId }) => {
                     setHypothesisTitle('');
                     setSupportingId('');
                     setContradictingId('');
+                    setImpactScope('');
+                    setConfidence('');
+                    setConfidenceBasis('');
                   });
                 }}
               >
@@ -758,22 +895,51 @@ export const ProblemResolution = ({ problemId }) => {
                 placeholder={text('problem.criteriaPlaceholder')}
                 onChange={(event) => setValidationCriteria(event.target.value)}
               />
+              <Textfield
+                value={solutionRisk}
+                placeholder={text('problem.riskPlaceholder')}
+                onChange={(event) => setSolutionRisk(event.target.value)}
+              />
+              <Textfield
+                value={solutionExecutor}
+                placeholder={text('problem.executorPlaceholder')}
+                onChange={(event) => setSolutionExecutor(event.target.value)}
+              />
+              <Textfield
+                value={solutionRollback}
+                placeholder={text('problem.rollbackPlaceholder')}
+                onChange={(event) => setSolutionRollback(event.target.value)}
+              />
               <Button
                 appearance="default"
                 onClick={() => {
                   const summary = solutionSummary.trim();
                   const criteria = validationCriteria.trim();
+                  const risk = solutionRisk.trim();
+                  const executor = solutionExecutor.trim();
+                  const rollback = solutionRollback.trim();
                   const hypothesisId = problem.hypotheses?.at(-1)?.id;
-                  if (!summary || !criteria || !hypothesisId) {
+                  if (!summary || !criteria || !risk || !executor || !rollback || !hypothesisId) {
                     setActionError(text('problem.criteriaRequired'));
                     return;
                   }
-                  run('proposeProblemSolution', { problemId, hypothesisId, summary, validationCriteria: criteria }).then((saved) => {
+                  run('proposeProblemSolution', {
+                    problemId,
+                    hypothesisId,
+                    summary,
+                    validationCriteria: criteria,
+                    risk,
+                    executor,
+                    rollback,
+                  }).then((saved) => {
                     if (!saved) {
                       return;
                     }
                     setSolutionSummary('');
                     setValidationCriteria('');
+                    setSolutionRisk('');
+                    setSolutionExecutor('');
+                    setSolutionRollback('');
                   });
                 }}
               >

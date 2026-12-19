@@ -18,7 +18,46 @@ const EVIDENCE_SOURCES = {
   knowledge: { evidenceType: 'knowledge', sourceSystem: 'confluence' },
 };
 
-const RELATIONSHIPS = new Set(['reported_as', 'correlation', 'references']);
+const RELATIONSHIPS = new Set([
+  'reported_as',
+  'correlation',
+  'references',
+  'similarity',
+  'dependency',
+  'affected_by',
+]);
+const CAUSAL_RELATIONS = new Set(['caused_by', 'fixed_by']);
+const VALIDATION_RESULTS = new Set(['Not Started', 'In Progress', 'Passed', 'Failed', 'Inconclusive', 'Requires Human Review']);
+const VALIDATION_METHODS = new Set([
+  'support_confirmation',
+  'customer_confirmation',
+  'test_result',
+  'monitoring_note',
+  'log_excerpt',
+  'incident_status',
+  'recurrence',
+]);
+const ATTESTED_METHODS = new Set(['monitoring_note', 'log_excerpt', 'incident_status', 'recurrence']);
+const CONFIDENCE_LEVELS = new Set(['low', 'medium', 'high']);
+export const INVESTIGATION_POLICY = {
+  maxTasks: 8,
+  maxDepth: 2,
+  maxRetries: 1,
+  leaseMs: 1000,
+  maxParallel: 4,
+};
+const PLAN_TASK_TYPES = {
+  similar_ticket: 'search_similar_tickets',
+  check_known_bug: 'search_bugs',
+  check_incident: 'search_incidents',
+  search_knowledge: 'search_knowledge',
+  check_change: 'search_changes',
+  check_deployment: 'search_deployments',
+  collect_evidence: 'collect_evidence',
+  seek_contradiction: 'seek_contradiction',
+  request_information: 'request_information',
+};
+const OPEN_PLAN = new Set(['Planned', 'Running', 'AwaitingHuman', 'Completed']);
 const CONTEXT_LABELS = new Set([
   'field.organization',
   'field.product',
@@ -167,6 +206,9 @@ export function decideGapHit(state, { hitId, accept } = {}) {
   const gap = (state.gaps || []).find((item) => item.id === hit.gapId);
   const saved = next.gapHits.find((item) => item.id === hitId);
   saved.decision = 'accepted';
+  if (gap?.kind === 'similar_ticket') {
+    addRelationship(next, 'similarity', hit.sourceObjectId);
+  }
   if (gap?.kind === 'seek_contradiction' && gap.hypothesisId && hit.evidenceType !== 'ticket') {
     const hypothesis = next.hypotheses.find((item) => item.id === gap.hypothesisId);
     const evidence = next.evidence.find((item) => item.sourceObjectId === hit.sourceObjectId);
@@ -242,6 +284,7 @@ export function recordEvidence(state, {
   sourceObjectId,
   summary,
   collectedAt,
+  observedAt,
   sourceLocator,
   permissionBasis,
 } = {}) {
@@ -271,19 +314,49 @@ export function recordEvidence(state, {
         sourceObjectId: objectId,
         summary: text,
         validationStatus: 'observed',
-        ...provenance({ collectedAt, sourceLocator, permissionBasis }),
+        ...provenance({ collectedAt, observedAt, sourceLocator, permissionBasis }),
       });
       addRelationship(next, source.evidenceType === 'knowledge' ? 'references' : 'correlation', objectId);
     },
   );
 }
 
-export function confirmHypothesis(state, { hypothesisId, confirmer, basis } = {}) {
+function knowledgeDraftBody(state, hypothesis, name, reason) {
+  const cited = (hypothesis.supportingEvidenceIds || [])
+    .map((id) => {
+      const evidence = state.evidence.find((entry) => entry.id === id);
+      return evidence ? `${id} ${evidence.sourceObjectId}` : id;
+    })
+    .join(', ');
+  const plan = [...(state.plans || [])]
+    .reverse()
+    .find((item) => item.hypothesisId === hypothesis.id && item.validationStatus === 'Passed');
+  const version = (state.understanding || []).find((item) => item.label === 'ticket.version' && item.value)?.value;
+  const scope = (state.context || [])
+    .filter((item) => (item.label === 'field.organization' || item.label === 'field.component') && item.value)
+    .map((item) => item.value);
+  return [
+    `Problem: ${state.summary}.`,
+    `Confirmed by ${name}. Cause: ${hypothesis.title}. Basis: ${reason}.`,
+    `Evidence: ${cited || 'none'}.`,
+    `Steps: ${plan?.summary || 'not recorded'}.`,
+    `Risk: ${plan?.risk || 'not recorded'}.`,
+    `Rollback: ${plan?.rollback || 'not recorded'}.`,
+    `Executor: ${plan?.executor || 'not recorded'}.`,
+    `Version: ${version || 'not recorded'}.`,
+    `Scope: ${scope.length ? scope.join(', ') : 'not recorded'}.`,
+  ].join(' ');
+}
+
+export function confirmHypothesis(state, { hypothesisId, confirmer, basis, confirmedAt } = {}) {
   const name = requiredText(confirmer, 'confirmer');
   const reason = requiredText(basis, 'confirmation basis');
   const hypothesis = state.hypotheses.find((item) => item.id === hypothesisId);
   if (!hypothesis) {
     throw new Error('hypothesis was not found');
+  }
+  if (hypothesis.status === 'Rejected') {
+    throw new Error('rejected hypothesis cannot be confirmed');
   }
   if (hypothesis.status === 'Confirmed') {
     return syncGaps(copy(state));
@@ -305,27 +378,54 @@ export function confirmHypothesis(state, { hypothesisId, confirmer, basis } = {}
       item.status = 'Confirmed';
       item.confirmer = name;
       item.confirmationBasis = reason;
+      if (confirmedAt) {
+        item.confirmedAt = requiredText(confirmedAt, 'confirmation time');
+      }
       next.status = 'Investigation';
       if (!next.knowledge.some((entry) => entry.sourceHypothesisId === hypothesisId)) {
-        const cited = (item.supportingEvidenceIds || [])
-          .map((id) => {
-            const evidence = next.evidence.find((entry) => entry.id === id);
-            return evidence ? `${id} ${evidence.sourceObjectId}` : id;
-          })
-          .join(', ');
         next.knowledge.push({
           id: sequenceId('KNW', next.knowledge.length + 1),
           title: item.title,
           status: 'Pending compilation',
           sourceHypothesisId: hypothesisId,
-          body: `Confirmed by ${name}. Basis: ${reason}. Evidence: ${cited || 'none'}.`,
+          body: knowledgeDraftBody(next, item, name, reason),
         });
       }
     },
   );
 }
 
-export function proposeHypothesis(state, { title, supportingEvidenceIds = [], contradictingEvidenceIds = [] } = {}) {
+export function rejectHypothesis(state, { hypothesisId, basis } = {}) {
+  const reason = requiredText(basis, 'rejection basis');
+  const hypothesis = state.hypotheses.find((item) => item.id === hypothesisId);
+  if (!hypothesis) {
+    throw new Error('hypothesis was not found');
+  }
+  if (hypothesis.status === 'Confirmed') {
+    throw new Error('confirmed hypothesis cannot be rejected');
+  }
+  return note(
+    state,
+    'hypothesis',
+    'Reject root-cause hypothesis',
+    'hypothesis_rejected',
+    'A person rejected the hypothesis. It is not a root cause.',
+    (next) => {
+      const item = next.hypotheses.find((entry) => entry.id === hypothesisId);
+      item.status = 'Rejected';
+      item.rejectionBasis = reason;
+    },
+  );
+}
+
+export function proposeHypothesis(state, {
+  title,
+  supportingEvidenceIds = [],
+  contradictingEvidenceIds = [],
+  impactScope,
+  confidence,
+  confidenceBasis,
+} = {}) {
   const name = requiredText(title, 'hypothesis title');
   if (supportingEvidenceIds.length === 0) {
     throw new Error('supporting evidence is required');
@@ -349,67 +449,326 @@ export function proposeHypothesis(state, { title, supportingEvidenceIds = [], co
         ...(contradicting.length
           ? { contradicting: contradicting.map((item) => item.summary).join(' ') }
           : {}),
+        impactScope: typeof impactScope === 'string' && impactScope.trim() ? impactScope.trim() : 'not recorded',
+        confidence: CONFIDENCE_LEVELS.has(confidence) ? confidence : 'unknown',
+        confidenceBasis:
+          typeof confidenceBasis === 'string' && confidenceBasis.trim() ? confidenceBasis.trim() : 'not recorded',
+        unresolvedGapIds: (state.gaps || []).filter((gap) => gap.status === 'Open').map((gap) => gap.id),
       });
       markStep(next, 'Root Cause Analysis', 'In Progress');
     },
   );
 }
 
-export function proposeSolution(state, { hypothesisId, summary, validationCriteria } = {}) {
+export function proposeSolution(state, {
+  hypothesisId,
+  summary,
+  validationCriteria,
+  risk,
+  executor,
+  rollback,
+  targetSystem,
+  precondition,
+  expectedResult,
+} = {}) {
   if (!state.hypotheses.some((item) => item.id === hypothesisId)) {
     throw new Error('hypothesis was not found');
   }
   const action = requiredText(summary, 'solution summary');
   const criteria = requiredText(validationCriteria, 'validation criteria');
+  const planRisk = requiredText(risk, 'solution risk');
+  const planExecutor = requiredText(executor, 'solution executor');
+  const planRollback = requiredText(rollback, 'solution rollback');
   return note(
     state,
     'solution',
     'Propose a solution',
     'solution_proposed',
-    'Proposed a solution with validation criteria. The hypothesis stays unconfirmed.',
+    'Proposed a solution with risk, an executor, a rollback, and validation criteria. The hypothesis stays unconfirmed.',
     (next) => {
       next.plans.push({
         id: sequenceId('PLN', next.plans.length + 1),
         hypothesisId,
         summary: action,
         validationCriteria: criteria,
+        risk: planRisk,
+        executor: planExecutor,
+        rollback: planRollback,
+        ...(typeof targetSystem === 'string' && targetSystem.trim() ? { targetSystem: targetSystem.trim() } : {}),
+        ...(typeof precondition === 'string' && precondition.trim() ? { precondition: precondition.trim() } : {}),
+        ...(typeof expectedResult === 'string' && expectedResult.trim() ? { expectedResult: expectedResult.trim() } : {}),
         validationStatus: 'Not Started',
+        validationMethod: null,
       });
       markStep(next, 'Solution Planning', 'In Progress');
     },
   );
 }
 
-export function recordValidation(state, { planId, result } = {}) {
-  if (result !== 'Passed' && result !== 'Failed') {
-    throw new Error('validation result must be Passed or Failed');
+export function recordValidation(state, { planId, result, method, observation, policy = INVESTIGATION_POLICY } = {}) {
+  if (!VALIDATION_RESULTS.has(result) || result === 'Not Started') {
+    throw new Error('validation result must be In Progress, Passed, Failed, Inconclusive, or Requires Human Review');
+  }
+  if (result !== 'In Progress' && !VALIDATION_METHODS.has(method)) {
+    throw new Error('validation method is required');
+  }
+  if (ATTESTED_METHODS.has(method)) {
+    requiredText(observation, 'validation observation');
   }
   if (!state.plans.some((item) => item.id === planId)) {
     throw new Error('plan was not found');
   }
-  const failed = result === 'Failed';
-  return note(
+  const passed = result === 'Passed';
+  const noted = note(
     state,
     'validation',
     'Record validation result',
-    failed ? 'validation_failed' : 'validation_passed',
-    failed
-      ? 'Validation failed. Investigation resumed.'
-      : 'Validation passed. The problem stays open until a person confirms the root cause.',
+    passed ? 'validation_passed' : 'validation_failed',
+    passed
+      ? 'Validation passed. The hypothesis is supported and stays unconfirmed.'
+      : 'Validation did not pass. The hypothesis stays unconfirmed.',
     (next) => {
-      next.plans.find((item) => item.id === planId).validationStatus = result;
+      const plan = next.plans.find((item) => item.id === planId);
+      plan.validationStatus = result;
+      plan.validationMethod = method || null;
+      if (observation) {
+        plan.validationObservation = requiredText(observation, 'validation observation');
+      }
       next.status = 'Investigation';
-      if (failed) {
-        markStep(next, 'Resolution Validation', 'Pending', 'Validation failed. Investigation resumed.');
+      if (result === 'In Progress') {
+        markStep(next, 'Resolution Validation', 'In Progress', 'Validation is in progress.');
+        return;
+      }
+      if (result === 'Requires Human Review') {
+        markStep(next, 'Resolution Validation', 'In Progress', 'problem.validationNeedsReview');
+        return;
+      }
+      if (!passed) {
+        markStep(next, 'Resolution Validation', 'Pending', 'Validation did not pass. Investigation resumed.');
         markStep(next, 'Solution Planning', 'In Progress');
         return;
+      }
+      const hypothesis = next.hypotheses.find((item) => item.id === plan.hypothesisId);
+      if (hypothesis && hypothesis.status !== 'Confirmed' && hypothesis.status !== 'Rejected') {
+        hypothesis.status = 'Supported';
       }
       markStep(
         next,
         'Resolution Validation',
         'In Progress',
-        'Validation passed. The problem stays open until a person confirms the root cause.',
+        'Validation passed. The hypothesis is supported until a person confirms it.',
       );
+    },
+  );
+  if (result === 'Failed' || result === 'Inconclusive') {
+    const deeper = copy(noted);
+    ensureInvestigation(deeper);
+    deeper.investigation.depth += 1;
+    return planInvestigation(deeper, policy);
+  }
+  return withInvestigationStatus(noted);
+}
+
+export function planInvestigation(state, policy = INVESTIGATION_POLICY) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  const tasks = next.investigation.tasks;
+  if (next.investigation.depth >= policy.maxDepth || tasks.length >= policy.maxTasks) {
+    next.investigation.status = 'Stopped';
+    return syncGaps(next);
+  }
+  const created = [];
+  const incidentKnown = (next.evidence || []).some((item) => item.evidenceType === 'incident');
+  const gaps = [
+    ...(next.gaps || []).filter((gap) => gap.kind === 'request_information' && gap.status === 'Open'),
+    ...(next.gaps || []).filter((gap) => searchableGap(gap)),
+  ];
+  for (const gap of gaps) {
+    if (tasks.some((task) => task.gapId === gap.id && OPEN_PLAN.has(task.status))) {
+      continue;
+    }
+    if (tasks.length + created.length >= policy.maxTasks) {
+      next.investigation.status = 'Stopped';
+      break;
+    }
+    const human = gap.kind === 'request_information';
+    const priority = !human && incidentKnown && (gap.kind === 'check_incident' || gap.kind === 'search_knowledge') ? 0 : 1;
+    const task = {
+      id: sequenceId('IVT', tasks.length + created.length + 1),
+      taskType: PLAN_TASK_TYPES[gap.kind] || gap.kind,
+      gapId: gap.id,
+      gapKind: gap.kind,
+      status: human ? 'AwaitingHuman' : 'Planned',
+      dependencyIds: [],
+      retryCount: 0,
+      maxRetries: policy.maxRetries,
+      priority,
+      assignedCapability: human ? 'human' : 'retrieval',
+      leaseUntil: null,
+      resultSummary: null,
+    };
+    if (gap.kind === 'check_change') {
+      const bug = [...tasks, ...created].find(
+        (item) => item.taskType === 'search_bugs' && item.status !== 'Cancelled' && item.status !== 'DeadLetter',
+      );
+      if (bug) {
+        task.dependencyIds = [bug.id];
+      }
+    }
+    created.push(task);
+  }
+  next.investigation.tasks = [...tasks, ...created];
+  next.investigation.status = investigationStatus(next);
+  return syncGaps(next);
+}
+
+export function prepareInvestigationRun(state, { now = 0, policy = INVESTIGATION_POLICY } = {}) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  const clock = Number(now);
+  for (const task of next.investigation.tasks) {
+    if (task.status === 'Running' && Number(task.leaseUntil) <= clock) {
+      task.retryCount += 1;
+      task.leaseUntil = null;
+      task.status = task.retryCount > task.maxRetries ? 'DeadLetter' : 'Planned';
+    }
+    if (task.status === 'Failed' && task.retryCount <= task.maxRetries) {
+      task.status = 'Planned';
+    }
+  }
+  const ready = next.investigation.tasks
+    .filter(
+      (task) => task.status === 'Planned' && task.assignedCapability !== 'human' && dependenciesDone(task, next),
+    )
+    .sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id))
+    .slice(0, policy.maxParallel);
+  for (const task of ready) {
+    task.status = 'Running';
+    task.leaseUntil = clock + policy.leaseMs;
+  }
+  next.investigation.status = investigationStatus(next);
+  return syncGaps(next);
+}
+
+export function finishInvestigationTask(state, { taskId, hits = [], failed = false } = {}) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  const task = next.investigation.tasks.find((item) => item.id === taskId);
+  if (!task || task.status !== 'Running') {
+    throw new Error('running investigation task was not found');
+  }
+  if (failed) {
+    task.retryCount += 1;
+    task.leaseUntil = null;
+    task.resultSummary = 'failed';
+    task.status = task.retryCount > task.maxRetries ? 'DeadLetter' : 'Failed';
+  } else {
+    const allowed = hitTypes(task.gapKind);
+    const additions = [];
+    for (const hit of hits) {
+      if (!allowed.has(hit?.evidenceType)) {
+        continue;
+      }
+      const sourceObjectId = typeof hit.sourceObjectId === 'string' ? hit.sourceObjectId.trim() : '';
+      const summary = typeof hit.summary === 'string' ? hit.summary.trim() : '';
+      if (!sourceObjectId || !summary) {
+        continue;
+      }
+      if (next.evidence.some((item) => item.sourceObjectId === sourceObjectId)) {
+        continue;
+      }
+      if (
+        (next.gapHits || []).some((item) => item.gapId === task.gapId && item.sourceObjectId === sourceObjectId) ||
+        additions.some((item) => item.sourceObjectId === sourceObjectId)
+      ) {
+        continue;
+      }
+      additions.push({
+        id: sequenceId('HIT', (next.gapHits || []).length + additions.length + 1),
+        gapId: task.gapId,
+        evidenceType: hit.evidenceType,
+        sourceObjectId,
+        summary,
+        decision: 'pending',
+      });
+    }
+    next.gapHits = [...(next.gapHits || []), ...additions];
+    task.status = 'Completed';
+    task.leaseUntil = null;
+    task.resultSummary = `${additions.length} hits`;
+  }
+  next.investigation.status = investigationStatus(next);
+  return syncGaps(next);
+}
+
+export function cancelInvestigationTask(state, { taskId } = {}) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  const task = next.investigation.tasks.find((item) => item.id === taskId);
+  if (!task) {
+    throw new Error('investigation task was not found');
+  }
+  if (task.status !== 'Completed' && task.status !== 'DeadLetter') {
+    task.status = 'Cancelled';
+    task.leaseUntil = null;
+  }
+  next.investigation.status = investigationStatus(next);
+  return syncGaps(next);
+}
+
+export function recordRelationship(state, { relation, toId, evidenceId } = {}) {
+  if (!['dependency', 'affected_by', 'similarity', 'correlation'].includes(relation)) {
+    throw new Error('relationship cannot be recorded as a cause');
+  }
+  const target = requiredText(toId, 'relationship target');
+  evidenceByIds(state, [evidenceId]);
+  return note(
+    state,
+    'relationship',
+    'Record a proposed relationship',
+    'relationship_proposed',
+    'Recorded a relationship. It is not a cause.',
+    (next) => {
+      if (next.relationships.some((item) => item.relation === relation && item.toId === target)) {
+        return;
+      }
+      next.relationships.push({
+        id: sequenceId('REL', next.relationships.length + 1),
+        relation,
+        fromId: next.id,
+        toId: target,
+        status: 'Proposed',
+        evidenceId,
+      });
+    },
+  );
+}
+
+export function confirmCause(state, { relation, toId, evidenceId, confirmer, basis } = {}) {
+  if (!CAUSAL_RELATIONS.has(relation)) {
+    throw new Error('only a confirmed cause or fix can be verified');
+  }
+  const target = requiredText(toId, 'relationship target');
+  const name = requiredText(confirmer, 'confirmer');
+  const reason = requiredText(basis, 'cause basis');
+  evidenceByIds(state, [evidenceId]);
+  return note(
+    state,
+    'relationship',
+    'Verify a cause or fix',
+    'cause_verified',
+    'A person verified a cause or fix. The hypothesis is unchanged.',
+    (next) => {
+      next.relationships.push({
+        id: sequenceId('REL', next.relationships.length + 1),
+        relation,
+        fromId: next.id,
+        toId: target,
+        status: 'Verified',
+        evidenceId,
+        confirmer: name,
+        basis: reason,
+      });
     },
   );
 }
@@ -581,6 +940,50 @@ export function finishAction(state, { actionId, ok, resultRef } = {}) {
   });
 }
 
+export function revertPublication(state, knowledgeId) {
+  return note(
+    state,
+    'knowledge',
+    'Revert publication',
+    'knowledge_publication_failed',
+    'Publication did not enter the knowledge index. The draft stays in review.',
+    (next) => {
+      const knowledge = (next.knowledge || []).find((item) => item.id === knowledgeId);
+      if (knowledge && knowledge.status === 'Published') {
+        knowledge.status = 'Pending review';
+      }
+      const action = [...(next.actions || [])]
+        .reverse()
+        .find((item) => item.actionType === 'publish_knowledge' && item.target === knowledgeId && item.status === 'Executed');
+      if (action) {
+        action.status = 'Failed';
+        action.resultRef = 'execution_failed';
+      }
+      next.status = 'Investigation';
+    },
+  );
+}
+
+export function closeProblem(state) {
+  if (state.status === 'Closed') {
+    return syncGaps(copy(state));
+  }
+  const published = (state.knowledge || []).some((item) => item.status === 'Published' && String(item.body || '').trim());
+  if (!published) {
+    throw new Error('published knowledge is required before closing');
+  }
+  return note(
+    state,
+    'closure',
+    'Close problem',
+    'problem_closed',
+    'A person closed the problem after knowledge was published.',
+    (next) => {
+      next.status = 'Closed';
+    },
+  );
+}
+
 export function submitKnowledgeReview(state, { knowledgeId } = {}) {
   const current = (state.knowledge || []).find((item) => item.id === knowledgeId);
   if (!current || current.status !== 'Pending compilation') {
@@ -616,7 +1019,7 @@ export function createMemoryProblemStore() {
 }
 
 export function toResolution(state) {
-  const current = syncGaps(state);
+  const current = presentValidationReview(syncGaps(state));
   return {
     found: true,
     source: { kind: 'sql' },
@@ -640,8 +1043,23 @@ export function toResolution(state) {
       relationships: current.relationships,
       understanding: current.understanding || [],
       context: current.context || [],
+      investigation: current.investigation || { status: 'Running', depth: 0, tasks: [] },
     },
   };
+}
+
+function presentValidationReview(state) {
+  const waiting = (state.plans || []).some((plan) => plan.validationStatus === 'Requires Human Review');
+  if (!waiting) {
+    return state;
+  }
+  const next = copy(state);
+  const step = (next.steps || []).find((item) => item.name === 'Resolution Validation');
+  if (step && (step.status === 'Pending' || step.detail === 'Validation needs another person to review. The hypothesis stays unconfirmed.')) {
+    step.status = 'In Progress';
+    step.detail = 'problem.validationNeedsReview';
+  }
+  return next;
 }
 
 function blank(problemId, summary) {
@@ -669,6 +1087,7 @@ function blank(problemId, summary) {
     relationships: [],
     understanding: [],
     context: [],
+    investigation: { status: 'Running', depth: 0, tasks: [] },
   };
 }
 
@@ -756,15 +1175,70 @@ function copy(state) {
     relationships: (state.relationships || []).map((item) => ({ ...item })),
     understanding: (state.understanding || []).map((item) => ({ ...item })),
     context: (state.context || []).map((item) => ({ ...item })),
+    investigation: copyInvestigation(state.investigation),
   };
 }
 
-function provenance({ collectedAt, sourceLocator, permissionBasis }) {
+function copyInvestigation(investigation) {
+  const current = investigation || { status: 'Running', depth: 0, tasks: [] };
+  return {
+    status: current.status || 'Running',
+    depth: current.depth || 0,
+    tasks: (current.tasks || []).map((task) => ({
+      ...task,
+      dependencyIds: [...(task.dependencyIds || [])],
+    })),
+  };
+}
+
+function provenance({ collectedAt, observedAt, sourceLocator, permissionBasis }) {
   return {
     ...(collectedAt ? { collectedAt } : {}),
+    ...(observedAt ? { observedAt } : {}),
     ...(sourceLocator ? { sourceLocator } : {}),
     ...(permissionBasis ? { permissionBasis } : {}),
   };
+}
+
+function ensureInvestigation(state) {
+  if (!state.investigation) {
+    state.investigation = { status: 'Running', depth: 0, tasks: [] };
+  }
+  state.investigation.tasks = state.investigation.tasks || [];
+  state.investigation.depth = state.investigation.depth || 0;
+}
+
+function dependenciesDone(task, state) {
+  return (task.dependencyIds || []).every((id) =>
+    state.investigation.tasks.some((item) => item.id === id && item.status === 'Completed'),
+  );
+}
+
+function investigationStatus(state) {
+  if ((state.plans || []).some((plan) => plan.validationStatus === 'Passed')) {
+    return 'Verified';
+  }
+  const waiting = (state.gaps || []).some((gap) => gap.kind === 'request_information' && gap.status === 'Open');
+  if (waiting || (state.investigation.tasks || []).some((task) => task.status === 'AwaitingHuman')) {
+    return 'AwaitingHuman';
+  }
+  const pending = (state.investigation.tasks || []).some((task) => task.status === 'Planned' || task.status === 'Running');
+  const openRetrieval = (state.gaps || []).some((gap) => searchableGap(gap));
+  const executed = (state.actions || []).some((action) => action.status === 'Executed');
+  if (!pending && !openRetrieval && executed) {
+    return 'SolutionExecuted';
+  }
+  if (!pending && !openRetrieval) {
+    return 'Stopped';
+  }
+  return 'Running';
+}
+
+function withInvestigationStatus(state) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  next.investigation.status = investigationStatus(next);
+  return syncGaps(next);
 }
 
 function addRelationship(state, relation, toId) {
@@ -786,12 +1260,19 @@ function syncGaps(state) {
   const next = copy(state);
   const gaps = [
     gap('GAP-link-ticket', 'link_ticket', next.tickets.length > 0, 'linkTicket'),
+    gap('GAP-similar-ticket', 'similar_ticket', next.tickets.length > 1, 'similarTicket'),
     gap('GAP-collect-evidence', 'collect_evidence', next.evidence.length > 0, 'collectEvidence'),
     gap(
       'GAP-search-knowledge',
       'search_knowledge',
       next.evidence.some((item) => item.evidenceType === 'knowledge'),
       'searchKnowledge',
+    ),
+    gap(
+      'GAP-check-incident',
+      'check_incident',
+      next.evidence.some((item) => item.evidenceType === 'incident'),
+      'checkIncident',
     ),
     gap(
       'GAP-check-bug',
@@ -855,8 +1336,16 @@ function searchableGap(gap) {
   return gap.status === 'Open' && gap.kind !== 'human_confirmation' && gap.kind !== 'request_information';
 }
 
+export function searchableGapIds(state) {
+  return (state.gaps || []).filter((item) => searchableGap(item)).map((item) => item.id);
+}
+
+export function refreshGaps(state) {
+  return syncGaps(state);
+}
+
 function hitTypes(kind) {
-  if (kind === 'link_ticket') {
+  if (kind === 'link_ticket' || kind === 'similar_ticket') {
     return new Set(['ticket']);
   }
   if (kind === 'check_change') {
@@ -864,6 +1353,9 @@ function hitTypes(kind) {
   }
   if (kind === 'check_deployment') {
     return new Set(['deployment']);
+  }
+  if (kind === 'check_incident') {
+    return new Set(['incident']);
   }
   return new Set(['incident', 'bug', 'knowledge']);
 }

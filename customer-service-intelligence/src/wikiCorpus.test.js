@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   compileCorpus,
   documentsFromProblems,
+  documentsFromPublishedKnowledge,
   documentsFromRecordedChanges,
   documentsFromRepositoryChanges,
   emptyKnowledge,
@@ -172,6 +173,25 @@ test('a recorded pull request becomes a source without reading a repository', as
   assert.match(inspectRaw(corpus, 'bitbucket:PR-9').text, /Config commit/);
 });
 
+test('only published knowledge with a body becomes a source page', async () => {
+  const documents = documentsFromPublishedKnowledge([
+    {
+      id: 'PRB-7',
+      knowledge: [
+        { id: 'KNW-0001', title: 'Pool exhaustion', status: 'Pending compilation', body: 'Confirmed by Ada. Basis: recovered. Evidence: EV-0001 BUG-3.' },
+        { id: 'KNW-0002', title: 'Empty', status: 'Published', body: '   ' },
+        { id: 'KNW-0003', title: 'Pool exhaustion', status: 'Published', body: 'Confirmed by Ada. Basis: recovered. Evidence: EV-0001 BUG-3.' },
+      ],
+    },
+  ]);
+  assert.equal(documents.length, 1);
+  assert.equal(documents[0].locator, 'PRB-7:KNW-0003');
+  const page = readWikiPage(await compileCorpus(documents), 'sources/PRB-7-KNW-0003');
+  assert.match(page.body, /Confirmed by Ada/);
+  assert.match(page.body, /EV-0001 BUG-3/);
+  assert.equal(page.sourceRefs[0], 'PRB-7:KNW-0003');
+});
+
 test('a customer recorded on a problem becomes a customer entity', async () => {
   const [document] = documentsFromProblems([
     { id: 'PRB-1', summary: '超时', organization: { id: 'acme', name: 'Acme' }, evidence: [], hypotheses: [] },
@@ -198,19 +218,89 @@ test('stored vectors are ignored when the query embedder is a different model', 
   assert.equal(other.some((hit) => hit.pageId === 'sources/PRB-7'), false);
 });
 
+function pdfWithText(text) {
+  return pdfWithPages([text]);
+}
+
+function pdfWithPages(texts) {
+  const fontId = 3 + texts.length * 2;
+  const pageIds = texts.map((_, index) => 3 + index * 2);
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Count ${texts.length} /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] >>`,
+  ];
+  texts.forEach((text, index) => {
+    const escaped = String(text).replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
+    const stream = `BT /F1 24 Tf 72 100 Td (${escaped}) Tj ET`;
+    const contentId = pageIds[index] + 1;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${contentId} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`,
+    );
+    objects.push(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`);
+  });
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  let body = '%PDF-1.4\n';
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(body));
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(body);
+  let table = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let index = 1; index < offsets.length; index += 1) {
+    table += `${String(offsets[index]).padStart(10, '0')} 00000 n \n`;
+  }
+  body += `${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}
+
 test('an upload stores text and rejects a non-text file', async () => {
   const pasted = normalizeUpload({ title: '现场记录', text: '订单超时', at: '2026-12-17T01:00:00.000Z' });
   assert.equal(pasted.source, 'upload');
   assert.match(pasted.text, /订单超时/);
-  const file = uploadFromFile(
+  const file = await uploadFromFile(
     { name: 'note.txt', type: 'text/plain', data: Buffer.from('池超时', 'utf8').toString('base64') },
     '2026-12-17T01:00:00.000Z',
   );
   assert.equal(file.text, '池超时');
   assert.equal(file.title, 'note');
-  assert.throws(
-    () => uploadFromFile({ name: 'scan.pdf', type: 'application/pdf', data: Buffer.from('%PDF').toString('base64') }, '2026-12-17T01:00:00.000Z'),
-    /text/,
+  await assert.rejects(
+    () => uploadFromFile({ name: 'scan.png', type: 'image/png', data: Buffer.from('png').toString('base64') }, '2026-12-17T01:00:00.000Z'),
+    (error) => error.code === 'upload_file_type',
+  );
+});
+
+test('a text file keeps its full body past 20000 characters', async () => {
+  const text = '池'.repeat(20001);
+  const file = await uploadFromFile(
+    { name: 'note.txt', type: 'text/plain', data: Buffer.from(text, 'utf8').toString('base64') },
+    '2026-12-17T01:00:00.000Z',
+  );
+  assert.equal(file.text, text);
+});
+
+test('a pdf upload stores extracted text, and an unreadable pdf is rejected', async () => {
+  const file = await uploadFromFile(
+    { name: 'runbook.pdf', type: 'application/pdf', data: pdfWithText('Pool timeout').toString('base64') },
+    '2026-12-17T01:00:00.000Z',
+  );
+  assert.equal(file.source, 'upload');
+  assert.equal(file.title, 'runbook');
+  assert.match(file.text, /Pool timeout/);
+  const tail = `END-${'n'.repeat(2000)}`;
+  const pages = await uploadFromFile(
+    { name: 'runbook.pdf', type: 'application/pdf', data: pdfWithPages(['Pool timeout', tail]).toString('base64') },
+    '2026-12-17T01:00:00.000Z',
+  );
+  assert.match(pages.text, /Pool timeout/);
+  assert.ok(pages.text.includes(tail));
+  await assert.rejects(
+    () =>
+      uploadFromFile(
+        { name: 'scan.pdf', type: 'application/pdf', data: Buffer.from('%PDF').toString('base64') },
+        '2026-12-17T01:00:00.000Z',
+      ),
+    (error) => error.code === 'pdf_unreadable',
   );
 });
 

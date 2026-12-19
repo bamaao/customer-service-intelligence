@@ -7,14 +7,20 @@ import {
   FilePicker,
   Heading,
   Inline,
+  Label,
   List,
   ListItem,
   Lozenge,
   Pressable,
   SectionMessage,
   SectionMessageAction,
+  Select,
   Spinner,
   Stack,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   TextArea,
   Textfield,
@@ -22,6 +28,7 @@ import {
 } from '@forge/react';
 import { useAppNavigation } from './navigation';
 import { useText } from './text';
+import { invokePayloadFits } from '../uploadBudget.js';
 
 const STATUS_APPEARANCE = {
   warning: 'warning',
@@ -36,6 +43,18 @@ const metricColumnStyles = xcss({
 });
 
 const formatCount = (value) => Number(value).toLocaleString('en-US');
+
+const LINT_HOURS = Array.from({ length: 24 }, (_, hour) => {
+  const label = `${String(hour).padStart(2, '0')}:00`;
+  return { label, value: String(hour) };
+});
+
+const UPLOAD_REJECTION = {
+  pdf_unreadable: 'knowledge.pdfUnreadable',
+  payload_too_large: 'knowledge.payloadTooLarge',
+  object_too_large: 'knowledge.objectTooLarge',
+  empty: 'knowledge.addSourceEmpty',
+};
 
 const COMPILER_TEXT = {
   'llama-3.3-70b': 'knowledge.compiler.llama',
@@ -116,7 +135,15 @@ export const KnowledgeIntelligence = () => {
   const [actionError, setActionError] = useState('');
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadBody, setUploadBody] = useState('');
-  const [uploadKind, setUploadKind] = useState('upload');
+  const [entryMode, setEntryMode] = useState('confluence');
+  const [tab, setTab] = useState(0);
+  const [confluenceQuery, setConfluenceQuery] = useState('');
+  const [confluenceCandidates, setConfluenceCandidates] = useState([]);
+  const [confluenceList, setConfluenceList] = useState({ start: 0, limit: 25, total: 0, hasMore: false });
+  const [confluenceSearched, setConfluenceSearched] = useState(false);
+  const [fetchingPageId, setFetchingPageId] = useState('');
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [uploadRejected, setUploadRejected] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -140,6 +167,26 @@ export const KnowledgeIntelligence = () => {
       active = false;
     };
   }, [reloadKey]);
+
+  useEffect(() => {
+    if (!data?.ingestPending || data.ingestQueued === false) {
+      return undefined;
+    }
+    let active = true;
+    const timer = setInterval(() => {
+      invoke('getKnowledgeIntelligence')
+        .then((result) => {
+          if (active && result) {
+            setData(result);
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [data?.ingestPending, data?.ingestQueued]);
 
   if (error) {
     return (
@@ -166,6 +213,7 @@ export const KnowledgeIntelligence = () => {
     setActionError('');
     work()
       .then((result) => {
+        setUploadRejected(result?.uploadRejected || '');
         setData(result);
       })
       .catch((caught) => {
@@ -189,13 +237,15 @@ export const KnowledgeIntelligence = () => {
   };
 
   const bodyKey =
-    !data.compiled && data.source?.reason === 'no_corpus'
-      ? 'knowledge.noCorpusBody'
-      : data.compiled
-        ? data.engine?.denseEmbedder
-          ? 'knowledge.indexLiveDense'
-          : 'knowledge.indexLive'
-        : 'knowledge.notCompiledBody';
+    tab === 0
+      ? 'knowledge.ingestBody'
+      : !data.compiled && data.source?.reason === 'no_corpus'
+        ? 'knowledge.noCorpusBody'
+        : data.compiled
+          ? data.engine?.denseEmbedder
+            ? 'knowledge.indexLiveDense'
+            : 'knowledge.indexLive'
+          : 'knowledge.notCompiledBody';
 
   return (
     <Stack space="space.300">
@@ -208,85 +258,325 @@ export const KnowledgeIntelligence = () => {
         </Lozenge>
       </Inline>
       <Text>{text(bodyKey)}</Text>
-      {data.compiledAt ? (
+      {tab !== 0 && data.compiledAt ? (
         <Text>{text('knowledge.compiledAt', { at: data.compiledAt, trigger: text(`knowledge.trigger.${data.trigger}`) })}</Text>
       ) : null}
-      {data.engine?.bitbucket ? <Text>{text(`knowledge.bitbucket.${data.engine.bitbucket}`)}</Text> : null}
-      {data.engine?.vector ? <Text>{text(`knowledge.vector.${data.engine.vector}`)}</Text> : null}
-      {data.engine?.lexical ? <Text>{text(`knowledge.lexical.${data.engine.lexical}`)}</Text> : null}
-      {data.engine?.compiler ? <Text>{text(COMPILER_TEXT[data.engine.compiler] || 'knowledge.compiler.model')}</Text> : null}
-      {data.compiled && data.engine?.lint ? (
-        <Text>
-          {text('knowledge.lint', {
-            broken: data.engine.lint.broken ?? 0,
-            orphans: data.engine.lint.orphans ?? 0,
-            dangling: data.engine.lint.dangling ?? 0,
-            findings: data.engine.lint.findings?.length ?? 0,
-          })}
-        </Text>
-      ) : null}
-      {data.engine?.lint?.findings?.length ? (
-        <List type="unordered">
-          {data.engine.lint.findings.map((finding) => (
-            <ListItem key={`${finding.kind}:${(finding.pageIds || []).join(',')}`}>
-              <Text>{`${text(`knowledge.finding.${finding.kind}`)} ${finding.note}`}</Text>
-            </ListItem>
-          ))}
-        </List>
-      ) : null}
-      <Inline space="space.100" alignBlock="center" shouldWrap>
-        <Button appearance="primary" disabled={busy} onClick={() => run(() => invoke('compileKnowledge'))}>
-          {text('knowledge.compile')}
-        </Button>
-      </Inline>
       {actionError ? <Text>{actionError}</Text> : null}
-      <Stack space="space.100">
-        <Heading size="small" as="h2">
-          {text('knowledge.uploadTitle')}
-        </Heading>
-        <FilePicker
-          label={text('knowledge.uploadFile')}
-          description={text('knowledge.uploadFileDescription')}
-          onChange={(files) => {
-            const file = (files || []).find((item) => item?.data && item?.name);
-            if (!file) {
-              return undefined;
-            }
-            return run(() => invoke('submitKnowledgeSource', { file, kind: uploadKind }));
-          }}
-        />
-        <Inline space="space.100" alignBlock="center" shouldWrap>
-          {['upload', 'monitor', 'log', 'external'].map((kind) => (
-            <Button key={kind} appearance={uploadKind === kind ? 'primary' : 'subtle'} onClick={() => setUploadKind(kind)}>
-              {text(`knowledge.kind.${kind}`)}
-            </Button>
-          ))}
-        </Inline>
-        <Textfield
-          value={uploadTitle}
-          placeholder={text('knowledge.uploadName')}
-          onChange={(event) => setUploadTitle(typeof event === 'string' ? event : event.target.value)}
-        />
-        <TextArea
-          name="knowledge-upload"
-          label={text('knowledge.uploadBody')}
-          value={uploadBody}
-          onChange={(event) => setUploadBody(typeof event === 'string' ? event : event.target.value)}
-        />
-        <Button
-          disabled={busy}
-          onClick={() =>
-            run(() =>
-              invoke('submitKnowledgeSource', { title: uploadTitle, text: uploadBody, kind: uploadKind }).then((result) => {
-                setUploadTitle('');
-                setUploadBody('');
-                return result;
-              }),
-            )
+      {data.deleteRejected ? <Text>{text(`knowledge.deleteRejected.${data.deleteRejected}`)}</Text> : null}
+      <Tabs
+        id="knowledge-sections"
+        selected={tab}
+        onChange={(index) => {
+          if (typeof index === 'number') {
+            setTab(index);
           }
-        >
-          {text('knowledge.uploadSubmit')}
-        </Button>
+        }}
+      >
+        <TabList>
+          <Tab>{text('knowledge.tab.sources')}</Tab>
+          <Tab>{text('knowledge.tab.library')}</Tab>
+          <Tab>{text('knowledge.tab.search')}</Tab>
+          <Tab>{text('knowledge.tab.lint')}</Tab>
+        </TabList>
+        <TabPanel>
+      <Stack space="space.200">
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('knowledge.uploadTitle')}
+          </Heading>
+          <Text>{text('knowledge.entryHint')}</Text>
+          {uploadRejected ? (
+            <SectionMessage appearance="warning" title={text('knowledge.uploadRejectedTitle')}>
+              <Text>{text(UPLOAD_REJECTION[uploadRejected] || 'knowledge.pdfUnreadable')}</Text>
+            </SectionMessage>
+          ) : null}
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            {['confluence', 'upload', 'text'].map((mode) => (
+              <Button key={mode} appearance={entryMode === mode ? 'primary' : 'subtle'} onClick={() => setEntryMode(mode)}>
+                {text(`knowledge.entry.${mode}`)}
+              </Button>
+            ))}
+          </Inline>
+        </Stack>
+        {entryMode === 'confluence' ? (
+          <Stack space="space.100">
+            <Text>{text('knowledge.confluenceHint')}</Text>
+            {data.confluenceRejected ? (
+              <SectionMessage appearance="warning" title={text('knowledge.confluenceRejectedTitle')}>
+                <Text>{text(`knowledge.confluenceRejected.${data.confluenceRejected}`)}</Text>
+              </SectionMessage>
+            ) : null}
+            <Textfield
+              name="knowledge-confluence-query"
+              label={text('knowledge.confluenceQuery')}
+              value={confluenceQuery}
+              onChange={(event) => setConfluenceQuery(typeof event === 'string' ? event : event.target.value)}
+            />
+            <Button
+              appearance="default"
+              disabled={busy}
+              onClick={() =>
+                run(() =>
+                  invoke('previewConfluence', { query: confluenceQuery, start: 0 }).then((result) => {
+                    setConfluenceSearched(true);
+                    setConfluenceCandidates(result?.confluenceCandidates || []);
+                    setConfluenceList(result?.confluenceList || { start: 0, limit: 25, total: 0, hasMore: false });
+                    return result;
+                  }),
+                )
+              }
+            >
+              {text('knowledge.confluenceSearch')}
+            </Button>
+            {confluenceSearched && confluenceCandidates.length ? (
+              <Text>
+                {text('knowledge.confluenceRange', {
+                  from: confluenceList.start + 1,
+                  to: confluenceList.start + confluenceCandidates.length,
+                  total: confluenceList.total ?? confluenceList.start + confluenceCandidates.length,
+                })}
+              </Text>
+            ) : null}
+            {confluenceCandidates.length ? (
+              <List type="unordered">
+                {confluenceCandidates.map((page) => {
+                  const fetchedThisPage = data.confluenceFetched === `confluence-${page.id}`;
+                  const alreadyInLibrary = fetchedThisPage && data.confluenceAlreadyInLibrary;
+                  const queuedThisPage = fetchedThisPage && data.ingestQueued;
+                  const savedThisPage = fetchedThisPage && !data.confluenceAlreadyInLibrary && !queuedThisPage;
+                  return (
+                  <ListItem key={page.id}>
+                    <Stack space="space.050">
+                      <Text weight="semibold">{page.title}</Text>
+                      {page.excerpt ? <Text>{String(page.excerpt).slice(0, 120)}</Text> : null}
+                      <Button
+                        appearance="subtle"
+                        disabled={busy || fetchingPageId === page.id}
+                        onClick={() => {
+                          setFetchingPageId(page.id);
+                          run(() =>
+                            invoke('fetchConfluencePage', { id: page.id }).finally(() => {
+                              setFetchingPageId('');
+                            }),
+                          );
+                        }}
+                      >
+                        {text(
+                          fetchingPageId === page.id
+                            ? 'knowledge.confluenceFetching'
+                            : alreadyInLibrary
+                              ? 'knowledge.confluenceInLibrary'
+                              : savedThisPage
+                                ? 'knowledge.confluenceSaved'
+                                : 'knowledge.confluenceFetch',
+                        )}
+                      </Button>
+                      {alreadyInLibrary ? <Text>{text('knowledge.confluenceAlreadyInLibrary')}</Text> : null}
+                      {queuedThisPage ? <Text>{text('knowledge.uploadQueued')}</Text> : null}
+                      {savedThisPage ? <Text>{text('knowledge.confluenceSavedHint')}</Text> : null}
+                    </Stack>
+                  </ListItem>
+                  );
+                })}
+              </List>
+            ) : confluenceSearched ? (
+              <Text>{text('knowledge.confluenceEmpty')}</Text>
+            ) : null}
+            {confluenceSearched ? (
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Button
+                  appearance="subtle"
+                  disabled={busy || confluenceList.start === 0}
+                  onClick={() =>
+                    run(() =>
+                      invoke('previewConfluence', {
+                        query: confluenceQuery,
+                        start: Math.max(0, confluenceList.start - confluenceList.limit),
+                      }).then((result) => {
+                        setConfluenceCandidates(result?.confluenceCandidates || []);
+                        setConfluenceList(result?.confluenceList || confluenceList);
+                        return result;
+                      }),
+                    )
+                  }
+                >
+                  {text('knowledge.confluencePrev')}
+                </Button>
+                <Button
+                  appearance="subtle"
+                  disabled={busy || !confluenceList.hasMore}
+                  onClick={() =>
+                    run(() =>
+                      invoke('previewConfluence', {
+                        query: confluenceQuery,
+                        start: confluenceList.start + confluenceList.limit,
+                      }).then((result) => {
+                        setConfluenceCandidates(result?.confluenceCandidates || []);
+                        setConfluenceList(result?.confluenceList || confluenceList);
+                        return result;
+                      }),
+                    )
+                  }
+                >
+                  {text('knowledge.confluenceNext')}
+                </Button>
+              </Inline>
+            ) : null}
+          </Stack>
+        ) : null}
+        {entryMode === 'upload' ? (
+          <Stack space="space.100">
+            <FilePicker
+              label={text('knowledge.uploadFile')}
+              description={text('knowledge.uploadFileDescription')}
+              onChange={(files) => {
+                const file = (files || []).find((item) => item?.data && item?.name);
+                if (!file) {
+                  setSelectedFile(null);
+                  return;
+                }
+                if (!invokePayloadFits({ file, kind: 'upload' })) {
+                  setSelectedFile(null);
+                  setUploadRejected('payload_too_large');
+                  return;
+                }
+                setUploadRejected('');
+                setSelectedFile(file);
+              }}
+            />
+            {selectedFile ? (
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Text>{text('knowledge.selectedFile', { name: selectedFile.name })}</Text>
+                <Button appearance="subtle" onClick={() => setSelectedFile(null)}>
+                  {text('knowledge.clearSelected')}
+                </Button>
+              </Inline>
+            ) : null}
+            <Button
+              appearance="primary"
+              disabled={busy || !selectedFile}
+              onClick={() => {
+                const payload = { file: selectedFile, kind: 'upload' };
+                if (!invokePayloadFits(payload)) {
+                  setUploadRejected('payload_too_large');
+                  return;
+                }
+                run(() =>
+                  invoke('submitKnowledgeSource', payload).then((result) => {
+                    if (!result?.uploadRejected) {
+                      setSelectedFile(null);
+                    }
+                    return result;
+                  }),
+                );
+              }}
+            >
+              {text('knowledge.saveUpload')}
+            </Button>
+          </Stack>
+        ) : null}
+        {entryMode === 'text' ? (
+          <Stack space="space.100">
+            <Text>{text('knowledge.textFormat')}</Text>
+            <Label labelFor="knowledge-upload-title">{text('knowledge.uploadName')}</Label>
+            <Textfield
+              id="knowledge-upload-title"
+              name="knowledge-upload-title"
+              value={uploadTitle}
+              placeholder={text('knowledge.uploadName')}
+              onChange={(event) => setUploadTitle(typeof event === 'string' ? event : event.target.value)}
+            />
+            <Label labelFor="knowledge-upload">{text('knowledge.uploadBody')}</Label>
+            <TextArea
+              id="knowledge-upload"
+              name="knowledge-upload"
+              minimumRows={16}
+              resize="vertical"
+              maxHeight="480px"
+              isMonospaced
+              value={uploadBody}
+              onChange={(event) => setUploadBody(typeof event === 'string' ? event : event.target.value)}
+            />
+            <Text size="small" color="color.text.subtlest">
+              {text('knowledge.textCount', { count: uploadBody.length })}
+            </Text>
+            <Button
+              appearance="primary"
+              disabled={busy || !uploadTitle.trim() || !uploadBody.trim()}
+              onClick={() => {
+                const payload = { title: uploadTitle, text: uploadBody, kind: 'text' };
+                if (!invokePayloadFits(payload)) {
+                  setUploadRejected('payload_too_large');
+                  return;
+                }
+                run(() =>
+                  invoke('submitKnowledgeSource', payload).then((result) => {
+                    if (!result?.uploadRejected) {
+                      setUploadTitle('');
+                      setUploadBody('');
+                    }
+                    return result;
+                  }),
+                );
+              }}
+            >
+              {text('knowledge.saveText')}
+            </Button>
+          </Stack>
+        ) : null}
+        <Stack space="space.100">
+          <Heading size="small" as="h3">
+            {text('knowledge.savedHeading')}
+          </Heading>
+          {data.savedDocuments?.length ? (
+            <List type="unordered">
+              {data.savedDocuments.map((document) => (
+                <ListItem key={document.id}>
+                  <Stack space="space.050">
+                    <Inline space="space.100" alignBlock="center" shouldWrap>
+                      <Text weight="semibold">{document.title}</Text>
+                      <Lozenge appearance={document.status === 'failed' ? 'removed' : document.status === 'processing' ? 'inprogress' : 'default'}>
+                        {text(`knowledge.savedStatus.${document.status}`)}
+                      </Lozenge>
+                    </Inline>
+                    <Text>{text(`knowledge.savedKind.${document.source === 'text' || document.source === 'confluence' ? document.source : 'upload'}`)}</Text>
+                    {document.excerpt ? <Text>{String(document.excerpt).slice(0, 120)}</Text> : null}
+                    <Inline space="space.100" alignBlock="center" shouldWrap>
+                      <Button
+                        appearance="primary"
+                        disabled={busy || document.status === 'processing'}
+                        onClick={() => run(() => invoke('addSavedKnowledge', { id: document.id }))}
+                      >
+                        {text('knowledge.addThis')}
+                      </Button>
+                      <Button
+                        appearance="subtle"
+                        disabled={busy || document.status === 'processing'}
+                        onClick={() => run(() => invoke('deleteKnowledgeSource', { id: document.id }))}
+                      >
+                        {text('knowledge.delete')}
+                      </Button>
+                    </Inline>
+                  </Stack>
+                </ListItem>
+              ))}
+            </List>
+          ) : (
+            <Text>{text('knowledge.savedEmpty')}</Text>
+          )}
+          {data.ingestPending ? <Text>{text('knowledge.uploadQueued')}</Text> : null}
+          {data.nothingToAdd ? <Text>{text('knowledge.nothingToAdd')}</Text> : null}
+          {data.ingestQueued === false ? <Text>{text('knowledge.ingestNotQueued')}</Text> : null}
+        </Stack>
+      </Stack>
+        </TabPanel>
+        <TabPanel>
+      <Stack space="space.200">
+      <Stack space="space.150">
+        {data.engine?.bitbucket ? <Text>{text(`knowledge.bitbucket.${data.engine.bitbucket}`)}</Text> : null}
+        {data.engine?.vector ? <Text>{text(`knowledge.vector.${data.engine.vector}`)}</Text> : null}
+        {data.engine?.lexical ? <Text>{text(`knowledge.lexical.${data.engine.lexical}`)}</Text> : null}
+        {data.engine?.compiler ? <Text>{text(COMPILER_TEXT[data.engine.compiler] || 'knowledge.compiler.model')}</Text> : null}
       </Stack>
 
       <Inline shouldWrap space="space.200" alignBlock="start">
@@ -296,6 +586,35 @@ export const KnowledgeIntelligence = () => {
           </Box>
         ))}
       </Inline>
+
+      <Stack space="space.150">
+        <Heading size="small" as="h2">
+          {text('knowledge.rawHeading')}
+        </Heading>
+        {data.rawDocuments?.length ? (
+          <List type="unordered">
+            {data.rawDocuments.map((document) => (
+              <ListItem key={document.id}>
+                <Stack space="space.050">
+                  <Text weight="semibold">{`${document.title} · ${document.source}`}</Text>
+                  {document.excerpt ? <Text>{String(document.excerpt).slice(0, 120)}</Text> : null}
+                  {['upload', 'text', 'confluence', 'monitor', 'log', 'external'].includes(document.source) ? (
+                    <Button
+                      appearance="subtle"
+                      disabled={busy}
+                      onClick={() => run(() => invoke('deleteKnowledgeSource', { id: document.id }))}
+                    >
+                      {text('knowledge.delete')}
+                    </Button>
+                  ) : null}
+                </Stack>
+              </ListItem>
+            ))}
+          </List>
+        ) : (
+          <Text>{text('knowledge.rawEmpty')}</Text>
+        )}
+      </Stack>
 
       <Stack space="space.150">
         <Heading size="small" as="h2">
@@ -330,7 +649,9 @@ export const KnowledgeIntelligence = () => {
           emptyView={<Text>{text('knowledge.empty')}</Text>}
         />
       </Stack>
-
+      </Stack>
+        </TabPanel>
+        <TabPanel>
       <Stack space="space.150">
         <Heading size="small" as="h2">
           {text('knowledge.searchTitle')}
@@ -371,6 +692,87 @@ export const KnowledgeIntelligence = () => {
           </List>
         ) : null}
       </Stack>
+        </TabPanel>
+        <TabPanel>
+      <Stack space="space.200">
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('knowledge.lintRunHeading')}
+          </Heading>
+          <Inline space="space.100" alignBlock="center">
+            <Button appearance="primary" disabled={busy || !data.compiled} onClick={() => run(() => invoke('lintKnowledge'))}>
+              {text('knowledge.lintNow')}
+            </Button>
+          </Inline>
+          {data.lintSkipped ? <Text>{text('knowledge.lintNeedsCorpus')}</Text> : null}
+        </Stack>
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('knowledge.lintScheduleHeading')}
+          </Heading>
+          <Text>
+            {text('knowledge.lintSchedule', {
+              hour: LINT_HOURS[data.lintSchedule?.hour ?? 2]?.label || '02:00',
+            })}
+          </Text>
+          {data.lintSchedule?.lastAt ? (
+            <Text>
+              {text('knowledge.lintLast', {
+                at: data.lintSchedule.lastAt,
+                trigger: text(`knowledge.trigger.${data.lintSchedule.lastTrigger}`),
+              })}
+            </Text>
+          ) : (
+            <Text>{text('knowledge.lintNever')}</Text>
+          )}
+          <Label labelFor="knowledge-lint-hour">{text('knowledge.lintHour')}</Label>
+          <Select
+            appearance="default"
+            inputId="knowledge-lint-hour"
+            name="knowledge-lint-hour"
+            options={LINT_HOURS}
+            value={LINT_HOURS[data.lintSchedule?.hour ?? 2]}
+            isDisabled={busy}
+            onChange={(option) => {
+              const hour = Number(option?.value);
+              if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+                return;
+              }
+              run(() => invoke('setKnowledgeLintHour', { hour }));
+            }}
+          />
+          {data.lintHourRejected ? <Text>{text('knowledge.lintHourRejected')}</Text> : null}
+        </Stack>
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('knowledge.lintResultHeading')}
+          </Heading>
+          {data.lintSchedule?.stale ? <Text>{text('knowledge.lintStale')}</Text> : null}
+          {data.compiled && data.engine?.lint ? (
+            <Text>
+              {text('knowledge.lint', {
+                broken: data.engine.lint.broken ?? 0,
+                orphans: data.engine.lint.orphans ?? 0,
+                dangling: data.engine.lint.dangling ?? 0,
+                findings: data.engine.lint.findings?.length ?? 0,
+              })}
+            </Text>
+          ) : (
+            <Text>{text('knowledge.lintNeedsCorpus')}</Text>
+          )}
+          {data.engine?.lint?.findings?.length ? (
+            <List type="unordered">
+              {data.engine.lint.findings.map((finding) => (
+                <ListItem key={`${finding.kind}:${(finding.pageIds || []).join(',')}`}>
+                  <Text>{`${text(`knowledge.finding.${finding.kind}`)} ${finding.note}`}</Text>
+                </ListItem>
+              ))}
+            </List>
+          ) : null}
+        </Stack>
+      </Stack>
+        </TabPanel>
+      </Tabs>
     </Stack>
   );
 };

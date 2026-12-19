@@ -39,7 +39,7 @@ export function normalizeIssue(issue) {
           },
         }
       : {}),
-    ...organizationFrom(fields.organization),
+    ...organizationFrom(fields.organization || fields.customfield_10002),
   };
 }
 
@@ -101,16 +101,23 @@ export function createJiraClient({
       return body?.count ?? 0;
     },
     async search(jql, maxResults) {
-      const response = await requestJira(
-        urlRoute`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&fields=summary,priority,status,reporter`,
-        { headers: { Accept: 'application/json' } },
-      );
+      const page = await this.searchPage(jql, { maxResults });
+      return page.issues;
+    },
+    async searchPage(jql, { maxResults, nextPageToken } = {}) {
+      const path = nextPageToken
+        ? urlRoute`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&nextPageToken=${nextPageToken}&fields=summary,priority,status,reporter,project,customfield_10002`
+        : urlRoute`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&fields=summary,priority,status,reporter,project,customfield_10002`;
+      const response = await requestJira(path, { headers: { Accept: 'application/json' } });
       const body = await readJson(response);
-      return (body?.issues ?? []).map(normalizeIssue);
+      const issues = (body?.issues ?? []).map(normalizeIssue);
+      const token = typeof body?.nextPageToken === 'string' && body.nextPageToken ? body.nextPageToken : null;
+      const isLast = typeof body?.isLast === 'boolean' ? body.isLast : !token;
+      return { issues, nextPageToken: isLast ? null : token, isLast };
     },
     async issue(key) {
       const response = await requestJira(
-        urlRoute`/rest/api/3/issue/${key}?fields=summary,description,priority,status,issuetype,project,reporter`,
+        urlRoute`/rest/api/3/issue/${key}?fields=summary,description,priority,status,issuetype,project,reporter,customfield_10002`,
         { headers: { Accept: 'application/json' } },
       );
       const body = await readJson(response);
@@ -125,29 +132,40 @@ export function createJiraClient({
       return (body?.issues ?? []).map(normalizeIssue);
     },
     async confluence(cql, limit) {
+      const found = await this.confluenceSearch(cql, { limit, start: 0 });
+      return found.pages;
+    },
+    async confluenceSearch(cql, { limit = 25, start = 0 } = {}) {
       const response = await requestConfluence(
-        urlRoute`/wiki/rest/api/search?cql=${cql}&limit=${limit}`,
+        urlRoute`/wiki/rest/api/search?cql=${cql}&limit=${limit}&start=${start}`,
         { headers: { Accept: 'application/json' } },
       );
       const body = await readJson(response);
-      return normalizePages(body);
+      const pages = normalizePages(body);
+      const offset = Number.isInteger(body?.start) ? body.start : start;
+      const total = Number.isInteger(body?.totalSize) ? body.totalSize : null;
+      return {
+        pages,
+        start: offset,
+        limit,
+        total,
+        hasMore: total == null ? pages.length === limit : offset + pages.length < total,
+      };
     },
     async confluencePage(id) {
-      const response = await requestConfluence(
+      const classic = await readConfluenceBody(
+        requestConfluence,
         urlRoute`/wiki/rest/api/content/${id}?expand=body.storage`,
-        { headers: { Accept: 'application/json' } },
+        id,
       );
-      const body = await readJson(response);
-      if (!body) {
-        return null;
+      if (classic?.text) {
+        return classic;
       }
-      const webui = body?._links?.webui;
-      return {
-        id: String(body.id ?? id),
-        title: body.title ?? '',
-        text: stripHtml(body.body?.storage?.value),
-        ...(typeof webui === 'string' && webui ? { url: webui } : {}),
-      };
+      return readConfluenceBody(
+        requestConfluence,
+        urlRoute`/wiki/api/v2/pages/${id}?body-format=storage`,
+        id,
+      );
     },
     async linkIssues(outwardKey, inwardKey) {
       const response = await requestJira(urlRoute`/rest/api/3/issueLink`, {
@@ -165,28 +183,10 @@ export function createJiraClient({
       return { id: `${outwardKey}|${inwardKey}` };
     },
     async addPublicComment(issueKey, text) {
-      const response = await requestJira(urlRoute`/rest/servicedeskapi/request/${issueKey}/comment`, {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: text, public: true }),
-      });
-      const body = await readJson(response);
-      return { id: String(body?.id ?? '') };
+      return postServiceDeskComment(requestJira, urlRoute, issueKey, text, true);
     },
     async addComment(issueKey, text) {
-      const response = await requestJira(urlRoute`/rest/api/3/issue/${issueKey}/comment`, {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          body: {
-            type: 'doc',
-            version: 1,
-            content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
-          },
-        }),
-      });
-      const body = await readJson(response);
-      return { id: String(body?.id ?? issueKey) };
+      return postServiceDeskComment(requestJira, urlRoute, issueKey, text, false);
     },
     async transition(issueKey, statusName) {
       const listed = await requestJira(urlRoute`/rest/api/3/issue/${issueKey}/transitions`, {
@@ -242,6 +242,36 @@ export function createJiraClient({
       return { id: String(body?.key ?? '') };
     },
   };
+}
+
+async function readConfluenceBody(requestConfluence, path, id) {
+  try {
+    const response = await requestConfluence(path, { headers: { Accept: 'application/json' } });
+    const body = await readJson(response);
+    if (!body) {
+      return null;
+    }
+    const webui = body?._links?.webui;
+    const storage = body.body?.storage?.value || body.body?.value || '';
+    return {
+      id: String(body.id ?? id),
+      title: body.title ?? '',
+      text: stripHtml(storage),
+      ...(typeof webui === 'string' && webui ? { url: webui } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function postServiceDeskComment(requestJira, urlRoute, issueKey, text, isPublic) {
+  const response = await requestJira(urlRoute`/rest/servicedeskapi/request/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: text, public: isPublic }),
+  });
+  const body = await readJson(response);
+  return { id: String(body?.id ?? '') };
 }
 
 export function createActionWriter(jira) {

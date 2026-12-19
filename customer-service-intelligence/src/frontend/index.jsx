@@ -25,40 +25,13 @@ import { TicketIntelligence } from './TicketIntelligence';
 
 const NAV_ITEMS = [
   { path: '/service-workspace', titleKey: 'nav.serviceWorkspace' },
-  {
-    path: '/customer-360',
-    titleKey: 'nav.customer360',
-    descriptionKey: 'nav.customer360Description',
-  },
-  {
-    path: '/ticket-intelligence',
-    titleKey: 'nav.ticketIntelligence',
-    descriptionKey: 'nav.ticketIntelligenceDescription',
-  },
-  {
-    path: '/problem-resolution',
-    titleKey: 'nav.problemResolution',
-    descriptionKey: 'nav.problemResolutionDescription',
-  },
-  {
-    path: '/incident-intelligence',
-    titleKey: 'nav.incidentIntelligence',
-    descriptionKey: 'nav.incidentIntelligenceDescription',
-  },
+  { path: '/customer-360', titleKey: 'nav.customer360' },
+  { path: '/ticket-intelligence', titleKey: 'nav.ticketIntelligence' },
+  { path: '/problem-resolution', titleKey: 'nav.problemResolution' },
   {
     path: '/knowledge-base',
     titleKey: 'nav.knowledgeIntelligence',
     descriptionKey: 'nav.knowledgeIntelligenceDescription',
-  },
-  {
-    path: '/analytics-reports',
-    titleKey: 'nav.analytics',
-    descriptionKey: 'nav.analyticsDescription',
-  },
-  {
-    path: '/agent-workspace',
-    titleKey: 'nav.agentWorkspace',
-    descriptionKey: 'nav.agentWorkspaceDescription',
   },
 ];
 

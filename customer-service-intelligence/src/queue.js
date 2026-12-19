@@ -1,4 +1,8 @@
 export const OPEN_JQL = 'projectType = service_desk AND resolution is EMPTY';
+// Rows shown on one table page. The table renders numbered pages from the full queue.
+export const WORKSPACE_ROWS_PER_PAGE = 20;
+// Ceiling of GET /rest/api/3/search/jql. The call may return fewer rows when fields are requested.
+export const JIRA_SEARCH_MAX_RESULTS = 5000;
 export const HIGH_JQL = `${OPEN_JQL} AND priority in (High, Highest)`;
 export const UNASSIGNED_JQL = `${OPEN_JQL} AND assignee is EMPTY`;
 export const SLA_JQL = `${OPEN_JQL} AND "Time to resolution" = breached()`;
@@ -6,34 +10,52 @@ export const QUEUE_LIST_JQL = `${OPEN_JQL} ORDER BY updated DESC`;
 
 const KEY_PATTERN = /^[A-Z][A-Z0-9]+-\d+$/i;
 
-export function searchTerms(summary) {
-  return String(summary ?? '')
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((term) => term.length >= 2 && !/^\d+$/.test(term))
-    .slice(0, 5);
+export function searchTerms(summary, description = '') {
+  const source = String(summary ?? '');
+  const text = `${source}\n${description ?? ''}`;
+  const version = text.match(/(?:^|[^\d.])v?(\d+\.\d+\.\d+)(?!\d)/i)?.[1];
+  const error = (text.match(/\bHTTP\s*([45]\d{2})\b/i) || text.match(/\b([45]\d{2})\b/))?.[1];
+  const words = source
+    .replace(/v?(\d+\.\d+\.\d+)/gi, ' $1 ')
+    .split(/[^\p{L}\p{N}.]+/u)
+    .map((term) => term.replace(/^\.+|\.+$/g, ''))
+    .filter((term) => /^\d+\.\d+\.\d+$/.test(term) || (term.length >= 2 && !/^\d+$/.test(term)));
+  if (version && error) {
+    const product = words.find((term) => term !== version && !/^\d+\.\d+\.\d+$/.test(term));
+    return [product, version, error].filter(Boolean);
+  }
+  return words.slice(0, 5);
 }
 
 function escapePhrase(value) {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-export function similarJql(key, summary) {
+export function similarJql(key, summary, description = '') {
   if (!KEY_PATTERN.test(String(key ?? ''))) {
     return null;
   }
-  const terms = searchTerms(summary);
+  const terms = searchTerms(summary, description);
   if (terms.length === 0) {
     return null;
   }
   return `text ~ "${escapePhrase(terms.join(' '))}" AND key != ${key} ORDER BY updated DESC`;
 }
 
-export function bugJql(summary) {
-  const terms = searchTerms(summary);
+export function bugJql(summary, description = '') {
+  const terms = searchTerms(summary, description);
   if (terms.length === 0) {
     return null;
   }
-  return `issuetype = Bug AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
+  return `issuetype in (Bug, 缺陷) AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
+}
+
+export function incidentJql(summary, description = '') {
+  const terms = searchTerms(summary, description);
+  if (terms.length === 0) {
+    return null;
+  }
+  return `issuetype in (Incident, "[System] Incident") AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
 }
 
 export function observeTicket({ summary = '', description = '' } = {}) {
@@ -62,8 +84,8 @@ export function observeTicket({ summary = '', description = '' } = {}) {
   return observations;
 }
 
-export function confluenceCql(summary) {
-  const terms = searchTerms(summary);
+export function confluenceCql(summary, description = '') {
+  const terms = searchTerms(summary, description);
   if (terms.length === 0) {
     return null;
   }
@@ -116,13 +138,27 @@ export function workspaceFromCounts({ open, high, unassigned, sla, issues }) {
   };
 }
 
-export function buildLiveTicket({ issue, similar, pages }) {
+export function buildLiveTicket({ issue, similar = [], bugs = [], incidents = [], pages = [] }) {
   const evidence = [];
   if (similar.length > 0) {
     evidence.push({
       title: 'ticket.similarTickets',
       detail: similar.map((item) => `${item.key} · ${item.summary}`).join(' · '),
       locator: similar.map((item) => item.key).join(', '),
+    });
+  }
+  if (bugs.length > 0) {
+    evidence.push({
+      title: 'ticket.bugs',
+      detail: bugs.map((item) => `${item.key} · ${item.summary}`).join(' · '),
+      locator: bugs.map((item) => item.key).join(', '),
+    });
+  }
+  if (incidents.length > 0) {
+    evidence.push({
+      title: 'ticket.incidents',
+      detail: incidents.map((item) => `${item.key} · ${item.summary}`).join(' · '),
+      locator: incidents.map((item) => item.key).join(', '),
     });
   }
   if (pages.length > 0) {
@@ -153,13 +189,37 @@ export function buildLiveTicket({ issue, similar, pages }) {
   };
 }
 
+async function listEntireQueue(jira) {
+  const issues = [];
+  let nextPageToken;
+  for (;;) {
+    const page = typeof jira.searchPage === 'function'
+      ? await jira.searchPage(QUEUE_LIST_JQL, {
+          maxResults: JIRA_SEARCH_MAX_RESULTS,
+          ...(nextPageToken ? { nextPageToken } : {}),
+        })
+      : {
+          issues: await jira.search(QUEUE_LIST_JQL, JIRA_SEARCH_MAX_RESULTS),
+          nextPageToken: null,
+          isLast: true,
+        };
+    const batch = page.issues || [];
+    issues.push(...batch);
+    if (page.isLast !== false || !page.nextPageToken || batch.length === 0 || page.nextPageToken === nextPageToken) {
+      break;
+    }
+    nextPageToken = page.nextPageToken;
+  }
+  return issues;
+}
+
 export async function loadQueueFacts(jira) {
   const [open, high, unassigned, sla, issues] = await Promise.all([
     jira.count(OPEN_JQL),
     jira.count(HIGH_JQL),
     jira.count(UNASSIGNED_JQL),
     optionalCount(jira, SLA_JQL),
-    jira.search(QUEUE_LIST_JQL, 10),
+    listEntireQueue(jira),
   ]);
   return { open, high, unassigned, sla, issues };
 }

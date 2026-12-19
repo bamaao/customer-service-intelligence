@@ -14,6 +14,7 @@ import {
   Text,
   xcss,
 } from '@forge/react';
+import { WORKSPACE_ROWS_PER_PAGE } from '../queue.js';
 import { useAppNavigation } from './navigation';
 import { useText } from './text';
 
@@ -182,6 +183,7 @@ export const ServiceWorkspace = () => {
             ],
           }}
           rows={buildRows(tickets, navigate, text)}
+          rowsPerPage={WORKSPACE_ROWS_PER_PAGE}
           emptyView={<Text>{text('workspace.empty')}</Text>}
         />
       </Stack>

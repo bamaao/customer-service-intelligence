@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { compileCorpus, expandLinks, hybridSearch, inspectRaw, projectKnowledge, readWikiPage } from './wikiCorpus.js';
+import { auditWiki, compileCorpus, expandLinks, hybridSearch, inspectRaw, projectKnowledge, readWikiPage } from './wikiCorpus.js';
 import { acceptWriteBack, runQuery, structuralLint } from './wikiAgent.js';
 
 const source = {
@@ -14,7 +14,35 @@ const source = {
   hypotheses: [{ id: 'H-1', title: '连接池耗尽', status: 'Proposed' }],
 };
 
+test('ingest reads each changed source in full and the related wiki page in full', async () => {
+  const tail = `尾部-${'甲'.repeat(2000)}`;
+  const seen = [];
+  await compileCorpus(
+    [
+      { id: 'A', source: 'upload', title: 'pool', text: `pool ${tail}`, locator: 'upload:A' },
+      { id: 'B', source: 'upload', title: 'pool', text: 'see pool', locator: 'upload:B' },
+      { id: 'C', source: 'upload', title: '丙', text: '丙的全文', locator: 'upload:C' },
+      { id: 'D', source: 'upload', title: '丁', text: '丁的全文', locator: 'upload:D' },
+      { id: 'E', source: 'upload', title: '戊', text: '戊的全文', locator: 'upload:E' },
+    ],
+    {
+      model: {
+        async ingest(input) {
+          seen.push(input);
+          return { revisions: [] };
+        },
+      },
+    },
+  );
+
+  assert.equal(seen.length, 5);
+  assert.equal(seen[0].document.text.includes(tail), true);
+  const related = seen[1].related.find((page) => page.pageId === 'sources/A');
+  assert.equal(related.body.includes(tail), true);
+});
+
 test('ingest keeps a cited synthesis and drops an uncited or confirming one', async () => {
+  let audits = 0;
   const cited = await compileCorpus([source], {
     model: {
       id: 'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -31,6 +59,7 @@ test('ingest keeps a cited synthesis and drops an uncited or confirming one', as
         };
       },
       async audit() {
+        audits += 1;
         return {
           findings: [
             { kind: 'conflict', pageIds: ['syntheses/PRB-7', 'missing/page'], note: '综合和原文对超时时刻不一致。' },
@@ -52,8 +81,20 @@ test('ingest keeps a cited synthesis and drops an uncited or confirming one', as
   assert.match(claim.body, /不是已验证事实/);
   assert.equal(projectKnowledge(cited).engine.compiler, 'llama-3.3-70b');
   assert.equal(projectKnowledge(cited).engine.synthesis, 'model');
-  assert.equal(cited.lint.findings.length, 1);
-  assert.deepEqual(cited.lint.findings[0].pageIds, ['syntheses/PRB-7']);
+  assert.equal(audits, 0);
+  assert.equal(cited.lint.findings.length, 0);
+  const audited = await auditWiki(cited, {
+    async audit() {
+      return {
+        findings: [
+          { kind: 'conflict', pageIds: ['syntheses/PRB-7', 'missing/page'], note: '综合和原文对超时时刻不一致。' },
+          { kind: 'stale', pageIds: ['missing/page'], note: '丢掉' },
+        ],
+      };
+    },
+  });
+  assert.equal(audited.findings.length, 1);
+  assert.deepEqual(audited.findings[0].pageIds, ['syntheses/PRB-7']);
   assert.equal(cited.lint.structural.brokenLinks.length, 0);
 
   const dropped = await compileCorpus([source], {

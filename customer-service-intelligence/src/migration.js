@@ -173,6 +173,55 @@ export const ADD_KNOWLEDGE_HYPOTHESIS = `ALTER TABLE knowledge_records ADD COLUM
 
 export const ADD_KNOWLEDGE_BODY = `ALTER TABLE knowledge_records ADD COLUMN body VARCHAR(4000) NULL`;
 
+export const ADD_PLAN_RISK = `ALTER TABLE resolution_plans ADD COLUMN risk VARCHAR(2000) NULL`;
+
+export const ADD_PLAN_EXECUTOR = `ALTER TABLE resolution_plans ADD COLUMN executor VARCHAR(200) NULL`;
+
+export const ADD_PLAN_ROLLBACK = `ALTER TABLE resolution_plans ADD COLUMN rollback_plan VARCHAR(2000) NULL`;
+
+export const ADD_PLAN_METHOD = `ALTER TABLE resolution_plans ADD COLUMN validation_method VARCHAR(64) NULL`;
+
+export const ADD_PLAN_EXTRA = `ALTER TABLE resolution_plans ADD COLUMN plan_extra VARCHAR(4000) NULL`;
+
+export const ADD_PROBLEM_INVESTIGATION = `ALTER TABLE problems ADD COLUMN investigation_status VARCHAR(64) NULL`;
+
+export const ADD_PROBLEM_DEPTH = `ALTER TABLE problems ADD COLUMN investigation_depth INT NULL`;
+
+export const ADD_HYPOTHESIS_IMPACT = `ALTER TABLE hypotheses ADD COLUMN impact_scope VARCHAR(500) NULL`;
+
+export const ADD_HYPOTHESIS_CONFIDENCE = `ALTER TABLE hypotheses ADD COLUMN confidence VARCHAR(32) NULL`;
+
+export const ADD_HYPOTHESIS_BASIS = `ALTER TABLE hypotheses ADD COLUMN confidence_basis VARCHAR(2000) NULL`;
+
+export const ADD_HYPOTHESIS_CONFIRMED_AT = `ALTER TABLE hypotheses ADD COLUMN confirmed_at VARCHAR(64) NULL`;
+
+export const ADD_PROVENANCE_OBSERVED = `ALTER TABLE evidence_provenance ADD COLUMN observed_at VARCHAR(64) NULL`;
+
+export const ADD_RELATIONSHIP_STATUS = `ALTER TABLE problem_relationships ADD COLUMN relation_status VARCHAR(32) NULL`;
+
+export const ADD_RELATIONSHIP_EVIDENCE = `ALTER TABLE problem_relationships ADD COLUMN evidence_id VARCHAR(64) NULL`;
+
+export const ADD_RELATIONSHIP_CONFIRMER = `ALTER TABLE problem_relationships ADD COLUMN confirmer VARCHAR(200) NULL`;
+
+export const ADD_RELATIONSHIP_BASIS = `ALTER TABLE problem_relationships ADD COLUMN basis VARCHAR(2000) NULL`;
+
+export const CREATE_PLAN_TASKS = `CREATE TABLE IF NOT EXISTS plan_tasks (
+  problem_id VARCHAR(64) NOT NULL,
+  task_id VARCHAR(64) NOT NULL,
+  task_type VARCHAR(64) NOT NULL,
+  gap_id VARCHAR(64) NOT NULL,
+  gap_kind VARCHAR(64) NOT NULL,
+  status VARCHAR(64) NOT NULL,
+  dependency_ids VARCHAR(500) NOT NULL,
+  retry_count INT NOT NULL,
+  max_retries INT NOT NULL,
+  priority INT NOT NULL,
+  assigned_capability VARCHAR(64) NOT NULL,
+  lease_until VARCHAR(64) NULL,
+  result_summary VARCHAR(500) NULL,
+  PRIMARY KEY (problem_id, task_id)
+)`;
+
 export const CREATE_CONFIRMATIONS = `CREATE TABLE IF NOT EXISTS hypothesis_confirmations (
   problem_id VARCHAR(64) NOT NULL,
   hypothesis_id VARCHAR(64) NOT NULL,
@@ -230,7 +279,24 @@ const runner = migrationRunner
   .enqueue('v021_add_knowledge_body', ADD_KNOWLEDGE_BODY)
   .enqueue('v022_create_wiki_documents', CREATE_WIKI_DOCUMENTS)
   .enqueue('v023_create_wiki_postings', CREATE_WIKI_POSTINGS)
-  .enqueue('v024_create_wiki_links', CREATE_WIKI_LINKS);
+  .enqueue('v024_create_wiki_links', CREATE_WIKI_LINKS)
+  .enqueue('v025_add_plan_risk', ADD_PLAN_RISK)
+  .enqueue('v026_add_plan_executor', ADD_PLAN_EXECUTOR)
+  .enqueue('v027_add_plan_rollback', ADD_PLAN_ROLLBACK)
+  .enqueue('v028_add_plan_method', ADD_PLAN_METHOD)
+  .enqueue('v029_add_plan_extra', ADD_PLAN_EXTRA)
+  .enqueue('v030_add_problem_investigation', ADD_PROBLEM_INVESTIGATION)
+  .enqueue('v031_add_problem_depth', ADD_PROBLEM_DEPTH)
+  .enqueue('v032_add_hypothesis_impact', ADD_HYPOTHESIS_IMPACT)
+  .enqueue('v033_add_hypothesis_confidence', ADD_HYPOTHESIS_CONFIDENCE)
+  .enqueue('v034_add_hypothesis_basis', ADD_HYPOTHESIS_BASIS)
+  .enqueue('v035_add_hypothesis_confirmed_at', ADD_HYPOTHESIS_CONFIRMED_AT)
+  .enqueue('v036_add_provenance_observed', ADD_PROVENANCE_OBSERVED)
+  .enqueue('v037_add_relationship_status', ADD_RELATIONSHIP_STATUS)
+  .enqueue('v038_add_relationship_evidence', ADD_RELATIONSHIP_EVIDENCE)
+  .enqueue('v039_add_relationship_confirmer', ADD_RELATIONSHIP_CONFIRMER)
+  .enqueue('v040_add_relationship_basis', ADD_RELATIONSHIP_BASIS)
+  .enqueue('v041_create_plan_tasks', CREATE_PLAN_TASKS);
 
 export const applyMigrations = () => runner.run();
 

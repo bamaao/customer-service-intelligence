@@ -55,4 +55,49 @@ test('incident correlation clusters similar tickets and keeps hypotheses unconfi
     { id: 'KNW-1', title: 'Timeout note', status: 'Pending review', problemId: 'PRB-2' },
   ]);
   assert.equal(prepared.graphPayload.edges.some((edge) => edge.relation === 'incident_ticket'), true);
+  assert.ok(payment.terms.includes('payment'));
+  assert.ok(payment.terms.includes('timeout'));
+});
+
+test('similar clusters stay apart when the titles do not share distinctive words', () => {
+  const prepared = prepareIncidentIndex([], [
+    { key: 'ITO-1', summary: 'High memory usage on user-authentication service in production' },
+    { key: 'ITO-2', summary: 'API timeout on checkout service in production' },
+    { key: 'CLSD-1', summary: 'Sanctions screening question' },
+    { key: 'FAC-1', summary: 'Elevator maintenance request' },
+  ]);
+  const view = projectIncidentView({ ...prepared, problems: [] });
+  const together = (left, right) =>
+    view.clusters.some(
+      (cluster) =>
+        cluster.members.some((member) => member.id === left) &&
+        cluster.members.some((member) => member.id === right),
+    );
+
+  assert.equal(together('ITO-1', 'ITO-2'), false);
+  assert.equal(together('ITO-1', 'CLSD-1'), false);
+  assert.equal(together('CLSD-1', 'FAC-1'), false);
+  assert.equal(view.clusters.length, 0);
+});
+
+test('a ticket recorded as its own incident is the same object, and projects group the queue', () => {
+  const recorded = [
+    {
+      id: 'PRB-ITS-6263',
+      summary: 'Mailbox quota',
+      tickets: ['ITS-6263'],
+      evidence: [{ id: 'EV-1', evidenceType: 'incident', sourceObjectId: 'ITS-6263', summary: 'Mailbox quota' }],
+      knowledge: [],
+    },
+  ];
+  const prepared = prepareIncidentIndex(recorded, [
+    { key: 'ITS-6263', summary: 'Mailbox quota', project: 'IT Service' },
+    { key: 'ITO-1', summary: 'Disk full on the build agent', project: 'IT Operations' },
+  ]);
+  const view = projectIncidentView({ ...prepared, problems: recorded });
+  const link = view.links.find((item) => item.from === 'ITS-6263' && item.to === 'ITS-6263');
+
+  assert.equal(link.self, true);
+  assert.equal(view.components.find((item) => item.name === 'IT Service').tickets.includes('ITS-6263'), true);
+  assert.equal(view.components.find((item) => item.name === 'IT Operations').tickets.includes('ITO-1'), true);
 });

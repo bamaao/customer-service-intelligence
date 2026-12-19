@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  closeProblem,
   confirmHypothesis,
   decideAction,
   finishAction,
@@ -16,6 +17,7 @@ import {
   stageGapHits,
   startAgentRun,
   recordValidation,
+  revertPublication,
   stageAction,
   submitKnowledgeReview,
   submitReview,
@@ -90,24 +92,86 @@ test('incident, bug, and pull request stay evidence and a failed solution return
     () => proposeSolution(beforeSolution, { hypothesisId: 'HYP-0001', summary: 'Restore the limit' }),
     /validation criteria is required/,
   );
+  assert.throws(
+    () =>
+      proposeSolution(beforeSolution, {
+        hypothesisId: 'HYP-0001',
+        summary: 'Restore the limit',
+        validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+      }),
+    /solution risk is required/,
+  );
   assert.equal(beforeSolution.plans.length, 0);
 
   const planned = proposeSolution(beforeSolution, {
     hypothesisId: 'HYP-0001',
     summary: 'Restore the limit',
     validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+    risk: 'Raising the limit can increase latency',
+    executor: 'engineering',
+    rollback: 'Restore the previous limit',
   });
   planned.status = 'Resolved';
-  const failed = recordValidation(planned, { planId: 'PLN-0001', result: 'Failed' });
-  const passed = recordValidation(planned, { planId: 'PLN-0001', result: 'Passed' });
+  assert.throws(
+    () => recordValidation(planned, { planId: 'PLN-0001', result: 'Passed' }),
+    /validation method is required/,
+  );
+  const failed = recordValidation(planned, {
+    planId: 'PLN-0001',
+    result: 'Failed',
+    method: 'test_result',
+  });
+  const passed = recordValidation(planned, {
+    planId: 'PLN-0001',
+    result: 'Passed',
+    method: 'support_confirmation',
+  });
 
   assert.equal(failed.status, 'Investigation');
   assert.equal(failed.plans[0].validationStatus, 'Failed');
   assert.equal(failed.hypotheses[0].status, 'Under Investigation');
   assert.equal(failed.steps.find((step) => step.name === 'Resolution Validation').status, 'Pending');
   assert.equal(passed.status, 'Investigation');
-  assert.equal(passed.hypotheses[0].status, 'Under Investigation');
+  assert.equal(passed.hypotheses[0].status, 'Supported');
   assert.equal(passed.plans[0].validationCriteria, 'Timeout rate stays under 1% for 30 minutes');
+  assert.equal(passed.plans[0].risk, 'Raising the limit can increase latency');
+  assert.equal(passed.plans[0].executor, 'engineering');
+  assert.equal(passed.plans[0].rollback, 'Restore the previous limit');
+  assert.equal(passed.plans[0].validationMethod, 'support_confirmation');
+  const inconclusive = recordValidation(planned, {
+    planId: 'PLN-0001',
+    result: 'Inconclusive',
+    method: 'customer_confirmation',
+  });
+  assert.equal(inconclusive.hypotheses[0].status, 'Under Investigation');
+  assert.equal(inconclusive.gaps.some((gap) => gap.kind === 'human_confirmation'), false);
+  assert.throws(
+    () => confirmHypothesis(inconclusive, { hypothesisId: 'HYP-0001', confirmer: 'Ada', basis: 'Still unclear.' }),
+    /passed validation/,
+  );
+  const review = recordValidation(planned, {
+    planId: 'PLN-0001',
+    result: 'Requires Human Review',
+    method: 'support_confirmation',
+    observation: 'Staging still needs another person to confirm.',
+  });
+  const reviewStep = review.steps.find((step) => step.name === 'Resolution Validation');
+  assert.equal(review.plans[0].validationStatus, 'Requires Human Review');
+  assert.equal(reviewStep.status, 'In Progress');
+  assert.equal(reviewStep.detail, 'problem.validationNeedsReview');
+  const stored = structuredClone(review);
+  stored.steps = stored.steps.map((step) =>
+    step.name === 'Resolution Validation'
+      ? {
+          ...step,
+          status: 'Pending',
+          detail: 'Validation needs another person to review. The hypothesis stays unconfirmed.',
+        }
+      : step,
+  );
+  const shown = toResolution(stored).problem.steps.find((step) => step.name === 'Resolution Validation');
+  assert.equal(shown.status, 'In Progress');
+  assert.equal(shown.detail, 'problem.validationNeedsReview');
 });
 
 test('high-risk writes wait for approval and knowledge is published only from review', () => {
@@ -223,18 +287,25 @@ test('only a person can confirm a hypothesis after validation passes', () => {
     hypothesisId: 'HYP-0001',
     summary: 'Restore the limit',
     validationCriteria: 'Timeout rate stays under 1% for 30 minutes',
+    risk: 'Raising the limit can increase latency',
+    executor: 'engineering',
+    rollback: 'Restore the previous limit',
   });
 
   assert.throws(
     () => confirmHypothesis(state, { hypothesisId: 'HYP-0001', confirmer: 'Ada', basis: 'The rate dropped.' }),
     /passed validation/,
   );
-  const failed = recordValidation(state, { planId: 'PLN-0001', result: 'Failed' });
+  const failed = recordValidation(state, { planId: 'PLN-0001', result: 'Failed', method: 'test_result' });
   assert.equal(failed.gaps.some((gap) => gap.kind === 'human_confirmation'), false);
   assert.equal(failed.hypotheses[0].status, 'Proposed');
 
-  const passed = recordValidation(state, { planId: 'PLN-0001', result: 'Passed' });
-  assert.equal(passed.hypotheses[0].status, 'Proposed');
+  const passed = recordValidation(state, {
+    planId: 'PLN-0001',
+    result: 'Passed',
+    method: 'support_confirmation',
+  });
+  assert.equal(passed.hypotheses[0].status, 'Supported');
   assert.equal(passed.gaps.find((gap) => gap.kind === 'human_confirmation').status, 'Open');
   const confirmed = confirmHypothesis(passed, {
     hypothesisId: 'HYP-0001',
@@ -255,6 +326,9 @@ test('only a person can confirm a hypothesis after validation passes', () => {
   assert.equal(confirmed.knowledge[0].sourceHypothesisId, 'HYP-0001');
   assert.match(confirmed.knowledge[0].body, /EV-0001 BUG-1/);
   assert.match(confirmed.knowledge[0].body, /Ada/);
+  assert.match(confirmed.knowledge[0].body, /Steps: Restore the limit/);
+  assert.match(confirmed.knowledge[0].body, /Version: not recorded/);
+  assert.match(confirmed.knowledge[0].body, /Scope: not recorded/);
   assert.equal(again.knowledge.length, 1);
   assert.equal(confirmed.gaps.find((gap) => gap.kind === 'human_confirmation').status, 'Filled');
   assert.equal(again.audit.length, confirmed.audit.length);
@@ -358,4 +432,28 @@ test('missing version and environment stay a supplement until a person supplies 
   assert.equal(supplied.gaps.find((gap) => gap.id === 'GAP-environment').status, 'Filled');
   assert.equal(supplyField(supplied, { label: 'ticket.version', value: '9.9.9' }).understanding.filter((item) => item.label === 'ticket.version').length, 1);
   assert.throws(() => supplyField(opened, { label: 'ticket.symptom', value: 'other' }), /version or environment/);
+});
+
+test('a problem closes only after published knowledge and a failed index keeps the draft in review', () => {
+  let state = openProblem(null, { problemId: 'PRB-7', summary: 'Timeouts' });
+  state.knowledge = [{ id: 'KNW-0001', title: 'Pool exhaustion', status: 'Pending review', body: 'Confirmed by Ada.' }];
+  assert.throws(() => closeProblem(state), /published knowledge is required/);
+  state.knowledge[0].status = 'Published';
+  const closed = closeProblem(state);
+  assert.equal(closed.status, 'Closed');
+  assert.equal(closeProblem(closed).status, 'Closed');
+
+  state.actions = [
+    {
+      id: 'ACT-0001',
+      actionType: 'publish_knowledge',
+      target: 'KNW-0001',
+      status: 'Executed',
+      resultRef: 'KNW-0001',
+    },
+  ];
+  const reverted = revertPublication(state, 'KNW-0001');
+  assert.equal(reverted.knowledge[0].status, 'Pending review');
+  assert.equal(reverted.actions[0].status, 'Failed');
+  assert.equal(reverted.status, 'Investigation');
 });
