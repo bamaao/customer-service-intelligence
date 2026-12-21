@@ -1,3 +1,5 @@
+import { isHighPriority } from './queue.js';
+
 export function riskFromFacts({ sla, high, unassigned, problems = [] } = {}) {
   const openProblems = problems.filter((item) => item.status !== 'Closed' && item.status !== 'Resolved');
   if (sla > 0) {
@@ -102,11 +104,22 @@ export function customerFromFacts({
       ),
       sla: slaRows(sla),
       risk,
+      trends: trendsFromFacts({ issues, problems }),
     },
   };
 }
 
-export function managementFromFacts({ open, high, unassigned, sla, problems = [] }) {
+function trendsFromFacts({ issues = [], problems = [] } = {}) {
+  const summaries = issues.map((item) => String(item.summary || '').toLowerCase());
+  const repeats = summaries.filter((summary, index) => summary && summaries.indexOf(summary) !== index).length;
+  return [
+    { key: 'open', label: 'customer.trendOpen', count: issues.length, basis: 'customer.basisTrendOpen' },
+    { key: 'problems', label: 'customer.trendProblems', count: problems.length, basis: 'customer.basisTrendProblems' },
+    { key: 'repeats', label: 'customer.trendRepeats', count: repeats, basis: 'customer.basisTrendRepeats' },
+  ];
+}
+
+export function managementFromFacts({ open, high, unassigned, sla, problems = [], issues = [] }) {
   const openProblems = problems.filter((item) => item.status !== 'Closed' && item.status !== 'Resolved');
   const hypotheses = problems.flatMap((item) => item.hypotheses || []);
   const confirmed = hypotheses.filter((item) => item.status === 'Confirmed').length;
@@ -138,11 +151,12 @@ export function managementFromFacts({ open, high, unassigned, sla, problems = []
       { key: 'problems', label: 'customer.metricProblems', value: openProblems.length },
     ],
     findings,
-    problemStatuses: countBy(problems, (item) => item.status || 'Investigation'),
+    problemStatuses: countBy(problems, (item) => item.status || 'Investigating'),
     knowledgeStatuses: countBy(
       problems.flatMap((item) => item.knowledge || []),
       (item) => item.status,
     ),
+    trends: trendsFromFacts({ issues, problems }),
   };
 }
 
@@ -151,7 +165,7 @@ function productsFromIssues(issues) {
   for (const issue of issues) {
     const name = issue.project || 'customer.unknownProject';
     const current = groups.get(name) || { name, high: false };
-    if (issue.priority === 'High' || issue.priority === 'Highest' || issue.priority === 'Critical') {
+    if (isHighPriority(issue.priority)) {
       current.high = true;
     }
     groups.set(name, current);

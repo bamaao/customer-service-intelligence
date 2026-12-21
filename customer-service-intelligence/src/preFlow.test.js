@@ -117,7 +117,7 @@ test('one investigation walks from the ticket text to a knowledge draft', async 
     payload: { problemId, planId: 'PLN-0001', result: 'Failed', method: 'test_result' },
   });
   assert.equal(failed.problem.hypotheses[0].status, 'Proposed');
-  assert.equal(failed.problem.status, 'Investigation');
+  assert.equal(failed.problem.status, 'InResolution');
   const passed = await handlers.recordProblemValidation({
     context,
     payload: { problemId, planId: 'PLN-0001', result: 'Passed', method: 'support_confirmation' },
@@ -138,13 +138,13 @@ test('one investigation walks from the ticket text to a knowledge draft', async 
   const loaded = await handlers.getProblemResolution({ context, payload: { problemId } });
 
   assert.equal(confirmed.problem.hypotheses[0].status, 'Confirmed');
-  assert.equal(confirmed.problem.status, 'Investigation');
+  assert.equal(confirmed.problem.status, 'Resolved');
   assert.equal(confirmed.problem.knowledge[0].status, 'Pending compilation');
   assert.match(confirmed.problem.knowledge[0].body, /EV-0001 BUG-3/);
   assert.match(confirmed.problem.knowledge[0].body, /Ada/);
   assert.equal(loaded.problem.knowledge[0].body, confirmed.problem.knowledge[0].body);
   assert.equal(loaded.problem.understanding.find((item) => item.label === 'ticket.version').value, '3.2.1');
-  assert.equal(loaded.problem.status, 'Investigation');
+  assert.equal(loaded.problem.status, 'Resolved');
 });
 
 test('one investigation retrieves wiki knowledge, publishes it, and then closes', async () => {
@@ -264,7 +264,7 @@ test('one investigation retrieves wiki knowledge, publishes it, and then closes'
     payload: { problemId, actionId: 'ACT-0002', decision: 'approved' },
   });
   assert.equal(failed.problem.knowledge[0].status, 'Pending review');
-  assert.equal(failed.problem.status, 'Investigation');
+  assert.equal(failed.problem.status, 'Resolved');
   failIndex = false;
   await handlers.requestProblemAction({
     context,
@@ -275,7 +275,7 @@ test('one investigation retrieves wiki knowledge, publishes it, and then closes'
     payload: { problemId, actionId: 'ACT-0002', decision: 'approved' },
   });
   assert.equal(published.problem.knowledge[0].status, 'Published');
-  assert.equal(published.problem.status, 'Investigation');
+  assert.equal(published.problem.status, 'Resolved');
   const corpus = JSON.parse(await objectStore.get('csi-wiki-corpus'));
   const page = corpus.pages.find((item) => item.pageId === 'sources/PRB-SD-9-KNW-0001');
   assert.match(page.body, /Ada/);
@@ -489,7 +489,7 @@ test('section five walks from the ticket text to a closed problem', async () => 
   assert.match(draft.body, /Steps: Restore the limit/);
   assert.match(draft.body, /Version: 3.2.1/);
   assert.match(draft.body, /Scope: Acme/);
-  assert.equal(confirmed.problem.status, 'Investigation');
+  assert.equal(confirmed.problem.status, 'Resolved');
 
   await handlers.submitProblemKnowledge({ context, payload: { problemId, knowledgeId: draft.id } });
   const requested = await handlers.requestProblemAction({

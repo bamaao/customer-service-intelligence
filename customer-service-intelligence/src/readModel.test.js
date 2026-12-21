@@ -8,6 +8,8 @@ import { handler } from './index.js';
 import { createMemoryProblemStore, openProblem, proposeHypothesis, recordEvidence } from './investigationState.js';
 import { createMemoryObjectStore } from './objectStore.js';
 import { SERVICE_KEY, createReadHandlers, handleConfluencePageEvent, ingestQueuedKnowledge, runScheduledLint } from './readModel.js';
+import { createRovoActions } from './rovoActions.js';
+import { createMemoryWikiIndex } from './wikiIndex.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -381,6 +383,48 @@ test('an organization field names the customer and a reporter is not turned into
   assert.equal(directory.found, false);
   assert.equal(directory.customers.some((item) => item.name === 'Ada'), false);
   assert.equal(directory.customers.some((item) => item.name === 'Northwind'), true);
+  assert.equal(named.customer.sla[0].count, 1);
+  assert.equal(named.customer.trends.find((item) => item.key === 'open').count, 1);
+});
+
+test('customer sla counts only that customer tickets that breached resolution time', async () => {
+  const handlers = createReadHandlers({
+    problemStore: createMemoryProblemStore(),
+    jira: {
+      async count() {
+        return 2;
+      },
+      async search(jql) {
+        if (String(jql).includes('breached')) {
+          return [{ key: 'SD-1' }, { key: 'SD-9' }];
+        }
+        return [
+          {
+            key: 'SD-1',
+            summary: 'Timeout',
+            priority: 'High',
+            project: 'Support',
+            organization: { id: 'org-1', name: 'Northwind' },
+          },
+          {
+            key: 'SD-2',
+            summary: 'Login',
+            priority: 'Low',
+            project: 'Support',
+            organization: { id: 'org-1', name: 'Northwind' },
+          },
+        ];
+      },
+    },
+  });
+  const customer = await handlers.getCustomer360({
+    context: { installation: installed },
+    payload: { customerId: 'org-1' },
+  });
+  const report = await handlers.getManagementReport({ context: { installation: installed } });
+  assert.equal(customer.customer.sla[0].count, 1);
+  assert.equal(customer.customer.trends.find((item) => item.key === 'open').count, 2);
+  assert.equal(report.trends.find((item) => item.key === 'open').count, 2);
 });
 
 test('an installation reads the ticket, similar tickets, and confluence without a conclusion', async () => {
@@ -429,6 +473,37 @@ test('an installation reads the ticket, similar tickets, and confluence without 
     ['read_ticket', 'read_similar_tickets', 'read_bugs', 'read_incidents', 'read_confluence'],
   );
   assert.equal(result.audit.every((entry) => entry.outcome === 'allowed'), true);
+  assert.equal(result.ticket.slaRisk.prediction, false);
+  assert.equal(result.ticket.slaRisk.level, 'watch');
+});
+
+test('ticket intelligence keeps comments and a rule-based sla risk', async () => {
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    jira: {
+      issue: async () => ({
+        key: 'SD-9',
+        summary: 'Payment timeout',
+        priority: 'High',
+        description: 'Payments time out.',
+        project: 'Support',
+        status: 'Open',
+        issueType: 'Incident',
+      }),
+      search: async () => [],
+      confluence: async () => [],
+      comments: async () => [{ id: '1', author: 'Ada', body: 'Still failing' }],
+      sla: async () => ({ breached: true, remainingMillis: 0 }),
+    },
+  });
+  const result = await handlers.getTicketIntelligence({
+    payload: { ticketKey: 'SD-9' },
+    context: { installation: installed },
+  });
+  assert.equal(result.ticket.comments[0].body, 'Still failing');
+  assert.equal(result.ticket.slaRisk.level, 'breached');
+  assert.equal(result.ticket.slaRisk.basis, 'ticket.slaRuleBasis');
+  assert.equal(JSON.stringify(result.ticket.slaRisk).includes('probability'), false);
 });
 
 test('ticket intelligence shows bugs, incidents, knowledge, organization, and the linked problem', async () => {
@@ -577,6 +652,10 @@ test('an installed problem survives another read with its tickets and task depen
   assert.equal(loaded.problem.hypotheses.length, 0);
   assert.equal(loaded.problem.tasks[1].dependsOnTaskId, 'TSK-0001');
   assert.deepEqual(loaded.problem.tasks, reviewed.problem.tasks);
+  const timeline = await handlers.getProblemTimeline({ context, payload: { problemId: 'PRB-7' } });
+  assert.equal(timeline.found, true);
+  assert.equal(timeline.timeline.length, loaded.problem.audit.length);
+  assert.equal(timeline.timeline[0].action, loaded.problem.audit[0].action);
 });
 
 test('a failed solution keeps the hypothesis unconfirmed and resumes the investigation', async () => {
@@ -634,7 +713,7 @@ test('a failed solution keeps the hypothesis unconfirmed and resumes the investi
   });
   const loaded = await handlers.getProblemResolution({ context, payload: { problemId } });
 
-  assert.equal(loaded.problem.status, 'Investigation');
+  assert.equal(loaded.problem.status, 'AwaitingInformation');
   assert.equal(loaded.problem.hypotheses[0].status, 'Under Investigation');
   assert.equal(loaded.problem.plans[0].validationStatus, 'Failed');
   assert.deepEqual(
@@ -697,7 +776,7 @@ test('an approved bug link is written once and a draft stays unpublished', async
   assert.equal(loaded.problem.knowledge[0].status, 'Pending review');
   assert.equal(loaded.problem.actions.find((item) => item.actionType === 'link_bug').status, 'Executed');
   assert.equal(loaded.problem.hypotheses.length, 0);
-  assert.equal(loaded.problem.status, 'Investigation');
+  assert.equal(loaded.problem.status, 'InResolution');
 });
 
 test('workspace search reads the stored problem and does not save another copy', async () => {
@@ -898,7 +977,7 @@ test('incident intelligence stays sample when the queue cannot be read', async (
   assert.equal(puts, 0);
 });
 
-test('the sidebar lists the five pages', async () => {
+test('the sidebar lists the workspace pages', async () => {
   const app = await readFile(path.join(root, 'frontend', 'index.jsx'), 'utf8');
   const nav = app.slice(app.indexOf('const NAV_ITEMS'), app.indexOf('const shellStyles'));
   assert.match(nav, /\/service-workspace/);
@@ -906,7 +985,7 @@ test('the sidebar lists the five pages', async () => {
   assert.match(nav, /\/ticket-intelligence/);
   assert.match(nav, /\/problem-resolution/);
   assert.match(nav, /\/knowledge-base/);
-  assert.doesNotMatch(nav, /incident-intelligence|analytics-reports|agent-workspace/);
+  assert.doesNotMatch(nav, /\/incident-intelligence|\/analytics-reports|\/agent-workspace|\/admin/);
 });
 
 test('ticket and problem pages list real records when opened without an id', async () => {
@@ -988,6 +1067,13 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.doesNotMatch(manifest, /tag:\s*"?latest"?/);
   assert.match(manifest, /path: \/health/);
   assert.match(manifest, /jira:issuePanel:/);
+  assert.match(manifest, /jiraServiceManagement:queuePage:/);
+  assert.match(manifest, /customerServiceManagement:queuePage:/);
+  assert.match(manifest, /rovo:agent:/);
+  assert.match(manifest, /actionVerb: GET/);
+  assert.match(manifest, /index.rovoReadTicket/);
+  assert.match(manifest, /index.rovoReadProblem/);
+  assert.match(manifest, /index.rovoSearchWiki/);
   assert.match(manifest, /read:jira-work/);
   assert.match(manifest, /write:jira-work/);
   assert.match(manifest, /search:confluence/);
@@ -996,6 +1082,8 @@ test('manifest points the csi service at a versioned image', async () => {
   assert.match(manifest, /address: api\.cloudflare\.com/);
   assert.match(manifest, /address: generativelanguage\.googleapis\.com/);
   assert.match(manifest, /write:confluence-content/);
+  assert.match(manifest, /write:page:confluence/);
+  assert.match(manifest, /read:space:confluence/);
   assert.match(manifest, /key: knowledge-lint/);
   assert.match(manifest, /index.onKnowledgeLint/);
   assert.doesNotMatch(manifest, /key: knowledge-compile/);
@@ -1165,7 +1253,7 @@ test('confirmation is stored only through the confirm action', async () => {
   assert.equal(reviewed.problem.hypotheses[0].status, 'Supported');
   assert.equal(confirmed.problem.hypotheses[0].status, 'Confirmed');
   assert.equal(confirmed.problem.hypotheses[0].confirmer, 'Ada');
-  assert.equal(confirmed.problem.status, 'Investigation');
+  assert.equal(confirmed.problem.status, 'Resolved');
 });
 
 test('installed knowledge compiles stored problems instead of the container sample', async () => {
@@ -1292,9 +1380,11 @@ test('search can route a cited answer and write-back stores that inference', asy
     recommendedActions: [],
   });
   const objectStore = createMemoryObjectStore();
+  const wikiIndex = createMemoryWikiIndex();
   const handlers = createReadHandlers({
     problemStore,
     objectStore,
+    wikiIndex,
     jira: { confluence: async () => [] },
     model: {
       async route(input) {
@@ -1311,6 +1401,7 @@ test('search can route a cited answer and write-back stores that inference', asy
   const saved = await handlers.writeBackKnowledge({ context, payload: { text: searched.answer.text } });
   assert.equal(saved.writeBackAccepted, true);
   assert.equal(saved.updates.some((item) => item.pageId.startsWith('syntheses/query-')), true);
+  assert.equal((await wikiIndex.zeroInbound()).some((pageId) => pageId.startsWith('syntheses/query-')), true);
   const refused = await handlers.writeBackKnowledge({ context, payload: { text: '没有来源。' } });
   assert.equal(refused.writeBackAccepted, false);
 });
@@ -2270,8 +2361,8 @@ test('fetching a confluence page already in the library says it is already there
   assert.match(source, /confluenceFetched === `confluence-\$\{page\.id\}`/);
   assert.match(source, /knowledge\.confluenceAlreadyInLibrary/);
   assert.match(source, /knowledge\.confluenceInLibrary/);
-  assert.equal(zh.knowledge.confluenceAlreadyInLibrary, '这一篇已经在词条里。正文没有变化，所以没有再放进等待加入的资料。');
-  assert.equal(zh.knowledge.confluenceInLibrary, '已在词条');
+  assert.equal(zh.knowledge.confluenceAlreadyInLibrary, '这一篇已经在知识库里。正文没有变化，所以没有再放进等待加入的资料。');
+  assert.equal(zh.knowledge.confluenceInLibrary, '已在知识库');
 });
 
 test('fetching a new confluence page does not say it is already in the library', async () => {
@@ -2891,4 +2982,227 @@ test('ingest queues again when a confluence snapshot changed during the run', as
     JSON.parse(await objectStore.get('csi-wiki-uploads')).documents.find((item) => item.id === 'confluence-5603329').status,
     'processing',
   );
+});
+
+test('the knowledge library tab is named for the ingested directory', async () => {
+  const zh = JSON.parse(await readFile(path.join(root, '..', 'locales', 'zh-CN.json'), 'utf8'));
+  const en = JSON.parse(await readFile(path.join(root, '..', 'locales', 'en-US.json'), 'utf8'));
+  const source = await readFile(path.join(root, 'frontend', 'KnowledgeIntelligence.jsx'), 'utf8');
+
+  assert.equal(zh.knowledge.tab.library, '知识库');
+  assert.equal(en.knowledge.tab.library, 'Knowledge base');
+  assert.match(source, /readKnowledgeFile/);
+  assert.match(source, /libraryFiles/);
+  assert.match(source, /libraryItemStyles/);
+  assert.match(source, /libraryItemSelectedStyles/);
+  assert.match(source, /libraryOpenStyles/);
+  assert.match(source, /libraryOpenSelectedStyles/);
+  assert.match(source, /borderColor: 'color.border'/);
+  assert.match(source, /borderColor: 'color.border.selected'/);
+  assert.match(source, /textAlign: 'start'/);
+  assert.match(source, /libraryNavStyles[\s\S]*overflow: 'auto'/);
+  assert.match(source, /libraryBodyStyles[\s\S]*overflow: 'auto'/);
+  assert.match(source, /libraryNavStyles[\s\S]*maxHeight:/);
+  assert.match(source, /libraryBodyStyles[\s\S]*maxHeight:/);
+  assert.match(source, /libraryRowStyles/);
+  assert.match(source, /minWidth: '0px'/);
+  assert.doesNotMatch(source, /knowledge\.rawHeading/);
+  assert.doesNotMatch(source, /knowledge\.pipeline/);
+  assert.doesNotMatch(source, /knowledge\.updates/);
+  assert.doesNotMatch(source, /knowledge\.metricPages/);
+});
+
+test('an ingested corpus lists raw sources and wiki files in the library directory', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T14:00:00.000Z',
+    enqueueIngest: async () => {},
+  });
+  const context = { installation: installed };
+  await handlers.submitKnowledgeSource({
+    context,
+    payload: { title: '现场记录', text: '池超时需要扩容' },
+  });
+  await handlers.addSavedKnowledge({ context });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+  const view = await handlers.getKnowledgeIntelligence({ context });
+  const raw = view.libraryFiles.find((item) => item.path === 'knowledge-base/raw/PRB-7.md');
+  const upload = view.libraryFiles.find((item) => item.source === 'text' || item.title === '现场记录');
+
+  assert.equal(view.libraryFiles.some((item) => item.path === 'knowledge-base/SCHEMA.md'), true);
+  assert.equal(raw.source, 'problem');
+  assert.equal(raw.deletable, false);
+  assert.equal(upload.deletable, true);
+  assert.equal(view.libraryFiles.some((item) => item.path === 'knowledge-base/wiki/index.md'), true);
+  assert.equal(view.libraryFiles.some((item) => item.path === 'knowledge-base/wiki/log.md'), true);
+  assert.equal(view.libraryFiles.some((item) => item.path === 'knowledge-base/wiki/lint_report.md'), true);
+  assert.equal(view.libraryFiles.some((item) => item.path === 'knowledge-base/wiki/sources/PRB-7.md'), true);
+});
+
+test('reading a library file returns the stored markdown', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T14:05:00.000Z',
+  });
+  const context = { installation: installed };
+  await handlers.compileKnowledge({ context });
+  const file = await handlers.readKnowledgeFile({
+    context,
+    payload: { path: 'knowledge-base/raw/PRB-7.md' },
+  });
+  const missing = await handlers.readKnowledgeFile({
+    context,
+    payload: { path: 'knowledge-base/raw/secret.md' },
+  });
+
+  assert.equal(file.found, true);
+  assert.equal(file.path, 'knowledge-base/raw/PRB-7.md');
+  assert.match(file.body, /升级到 3.2.1 后出现超时/);
+  assert.equal(missing.found, false);
+});
+
+test('a hidden confluence source is omitted from the library directory and cannot be read', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-7',
+    summary: '升级到 3.2.1 后出现超时',
+    status: 'Investigation',
+    tickets: [],
+    steps: [],
+    hypotheses: [],
+    evidence: [],
+    knowledge: [],
+    plans: [],
+    actions: [],
+    audit: [],
+    tasks: [],
+    recommendedActions: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore,
+    now: () => '2026-12-19T14:10:00.000Z',
+    enqueueIngest: async () => {},
+    jira: {
+      confluence: async () => [{ id: '99', title: '超时排查', url: '/wiki/99' }],
+      confluencePage: async () => ({ id: '99', title: '超时排查', text: '连接池耗尽后出现 HTTP 504。', url: '/wiki/99' }),
+    },
+  });
+  const context = { installation: installed };
+  await handlers.fetchConfluencePage({ context, payload: { id: '99' } });
+  await handlers.addSavedKnowledge({ context, payload: { id: 'confluence-99' } });
+  await ingestQueuedKnowledge({ context, problemStore, objectStore });
+  const hiddenContext = { installation: installed, access: { 'jsm.queue': true } };
+  const hidden = await handlers.getKnowledgeIntelligence({ context: hiddenContext });
+  const blocked = await handlers.readKnowledgeFile({
+    context: hiddenContext,
+    payload: { path: 'knowledge-base/raw/confluence-99.md' },
+  });
+  const index = await handlers.readKnowledgeFile({
+    context: hiddenContext,
+    payload: { path: 'knowledge-base/wiki/index.md' },
+  });
+
+  assert.equal(hidden.libraryFiles.some((item) => item.path === 'knowledge-base/raw/confluence-99.md'), false);
+  assert.equal(hidden.libraryFiles.some((item) => item.path === 'knowledge-base/wiki/sources/confluence-99.md'), false);
+  assert.equal(blocked.found, false);
+  assert.equal(index.found, true);
+  assert.doesNotMatch(index.body, /confluence-99/);
+});
+
+test('rovo read actions reuse the existing resolvers and do not confirm a cause', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save(openProblem(null, { problemId: 'PRB-7', summary: 'Timeouts', ticketKey: 'SD-9' }));
+  const handlers = createReadHandlers({
+    problemStore,
+    objectStore: createMemoryObjectStore(),
+    jira: {
+      issue: async () => ({
+        key: 'SD-9',
+        summary: 'Payment timeout',
+        priority: 'High',
+        description: 'Payments time out.',
+        project: 'Support',
+        status: 'Open',
+      }),
+      search: async () => [],
+      confluence: async () => [],
+    },
+  });
+  const rovo = createRovoActions(handlers);
+  const context = { installation: installed };
+  const ticket = await rovo.readTicket({ ticketKey: 'SD-9' }, context);
+  const problem = await rovo.readProblem({ problemId: 'PRB-7' }, context);
+  assert.equal(ticket.ticket.key, 'SD-9');
+  assert.equal(problem.problem.id, 'PRB-7');
+  assert.equal(problem.problem.hypotheses.every((item) => item.status !== 'Confirmed'), true);
+});
+
+test('pause, merge, and governance stay on the existing resolvers', async () => {
+  const problemStore = createMemoryProblemStore();
+  const objectStore = createMemoryObjectStore();
+  const handlers = createReadHandlers({ problemStore, objectStore, now: () => '2026-12-21T00:00:00.000Z' });
+  const context = { installation: installed };
+  await handlers.openProblem({
+    context,
+    payload: { problemId: 'PRB-21', summary: 'Timeouts', ticketKey: 'SD-21', description: 'HTTP 504 in production on 3.2.1' },
+  });
+  await handlers.openProblem({
+    context,
+    payload: { problemId: 'PRB-22', summary: 'Timeouts', ticketKey: 'SD-22' },
+  });
+  const paused = await handlers.pauseInvestigation({ context, payload: { problemId: 'PRB-21' } });
+  assert.equal(paused.problem.investigation.hold, 'paused');
+  const resumed = await handlers.resumeInvestigation({ context, payload: { problemId: 'PRB-21' } });
+  assert.equal(resumed.problem.investigation.hold, null);
+  const merged = await handlers.mergeProblems({
+    context,
+    payload: { problemId: 'PRB-21', sourceProblemId: 'PRB-22', reason: 'Same 504 on 3.2.1' },
+  });
+  assert.deepEqual(merged.problem.tickets, ['SD-21', 'SD-22']);
+  assert.equal(merged.problem.graph.edges.some((edge) => edge.to === 'SD-22'), true);
+  const saved = await handlers.setGovernance({ context, payload: { retentionDays: 30, maxSearches: 4 } });
+  assert.equal(saved.governance.maxSearches, 4);
+  const admin = await handlers.getAdminConsole({ context });
+  assert.equal(admin.governance.retentionDays, 30);
+  assert.equal(admin.embedder, false);
+  const purged = await handlers.purgeDerivedReports({ context });
+  assert.equal(purged.deleted, 0);
 });

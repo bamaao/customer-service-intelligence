@@ -56,7 +56,7 @@ const buildProductRows = (products, text) =>
     key: product.name,
     cells: [
       { key: product.name, content: text(product.name) },
-      { key: product.version, content: product.version },
+      { key: product.version, content: text(product.version) },
       {
         key: `${product.status}-${product.name}`,
         content: (
@@ -252,6 +252,22 @@ export const Customer360 = ({ customerId }) => {
           <Text>{text('customer.noIncidents')}</Text>
         )}
       </Stack>
+
+      {customer.trends?.length ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('customer.trends')}
+          </Heading>
+          {customer.trends.map((item) => (
+            <Stack key={item.key} space="space.050">
+              <Text>{`${text(item.label)}: ${item.count}`}</Text>
+              <Text size="small" color="color.text.subtle">
+                {text(item.basis)}
+              </Text>
+            </Stack>
+          ))}
+        </Stack>
+      ) : null}
 
       <Stack space="space.150">
         <Heading size="small" as="h2">

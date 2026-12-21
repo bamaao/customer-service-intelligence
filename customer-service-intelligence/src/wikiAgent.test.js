@@ -117,11 +117,11 @@ test('structural lint reports a broken link, an isolated page, and a missing raw
     ],
   });
   assert.deepEqual(lint.brokenLinks, [{ source: 'sources/PRB-7', target: 'entities/missing' }]);
-  assert.deepEqual(lint.orphans, ['entities/orphan']);
+  assert.deepEqual(lint.orphans, ['sources/PRB-7', 'entities/orphan']);
   assert.deepEqual(lint.danglingRaw, [{ pageId: 'entities/orphan', ref: 'gone' }]);
 });
 
-test('query expands once, then keeps only a fully cited answer', async () => {
+test('query expands and checks raw within eight steps, then keeps only a fully cited answer', async () => {
   const corpus = await compileCorpus([source]);
   const steps = [];
   const routed = await runQuery({
@@ -133,6 +133,9 @@ test('query expands once, then keeps only a fully cited answer', async () => {
         if (input.expanded.length === 0) {
           return { action: 'expand' };
         }
+        if (!input.raw) {
+          return { action: 'raw' };
+        }
         return { action: 'answer', text: `504 出现在原文。[来源: ${input.allowedCitations[0]}]` };
       },
     },
@@ -141,7 +144,7 @@ test('query expands once, then keeps only a fully cited answer', async () => {
     expand: expandLinks,
     inspect: inspectRaw,
   });
-  assert.deepEqual(steps, [1, 2]);
+  assert.deepEqual(steps, [1, 2, 3]);
   assert.equal(routed.hits.length > 0, true);
   assert.match(routed.answer.text, /\[来源: PRB-7\]/);
   assert.equal(routed.answer.status, 'unconfirmed');
@@ -167,6 +170,29 @@ test('query expands once, then keeps only a fully cited answer', async () => {
     inspect: inspectRaw,
   });
   assert.equal(rules.answer, null);
+
+  const numeric = await runQuery({
+    corpus,
+    query: '504',
+    model: { async route() { return { action: 'answer', text: '504 出现在原文。[来源: PRB-7]' }; } },
+    search: hybridSearch,
+    readPage: readWikiPage,
+    expand: expandLinks,
+    inspect: inspectRaw,
+  });
+  assert.equal(numeric.answer, null);
+  assert.equal(numeric.trace.some((item) => item.action === 'rejected'), true);
+
+  const citedOnly = await runQuery({
+    corpus,
+    query: '504',
+    model: { async route() { return { action: 'answer', text: '超时见原文。[来源: PRB-7]' }; } },
+    search: hybridSearch,
+    readPage: readWikiPage,
+    expand: expandLinks,
+    inspect: inspectRaw,
+  });
+  assert.equal(citedOnly.answer.status, 'unconfirmed');
 });
 
 test('write-back stores a cited inference and refuses an uncited one', async () => {

@@ -112,6 +112,21 @@ export const ManagementReport = () => {
           </Stack>
         ))}
       </Stack>
+      {data.trends?.length ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('customer.trends')}
+          </Heading>
+          {data.trends.map((item) => (
+            <Stack key={item.key} space="space.050">
+              <Text>{`${text(item.label)}: ${item.count}`}</Text>
+              <Text size="small" color="color.text.subtle">
+                {text(item.basis)}
+              </Text>
+            </Stack>
+          ))}
+        </Stack>
+      ) : null}
       <CountList title={text('report.problems')} rows={data.problemStatuses} empty={text('report.empty')} text={text} />
       <CountList title={text('report.knowledge')} rows={data.knowledgeStatuses} empty={text('report.empty')} text={text} />
     </Stack>

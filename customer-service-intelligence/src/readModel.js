@@ -6,10 +6,16 @@ import {
   closeProblem,
   confirmCause,
   confirmHypothesis,
+  cancelInvestigation,
   cancelInvestigationTask,
+  chargeSearch,
   finishInvestigationTask,
+  markSearchBlocked,
+  mergeProblems,
+  pauseInvestigation,
   planInvestigation,
   prepareInvestigationRun,
+  replanInvestigation,
   decideAction,
   finishAction,
   linkTicket,
@@ -24,10 +30,14 @@ import {
   rejectHypothesis,
   decideAgentHit,
   stageGapHits,
+  resumeInvestigation,
+  searchBudgetOpen,
   searchableGapIds,
   refreshGaps,
   startAgentRun,
   revertPublication,
+  splitProblem,
+  stampTrace,
   stageAction,
   submitKnowledgeReview,
   submitReview,
@@ -35,10 +45,22 @@ import {
   toResolution,
 } from './investigationState.js';
 import { customerFromFacts, managementFromFacts, organizationsFromIssues, reportersFromIssues } from './customerReport.js';
-import { customerServicePack, indexCatalog } from './domainPack.js';
+import { customerServicePack, governanceDefaults, indexCatalog } from './domainPack.js';
+import { GOVERNANCE_KEY, derivedReportExpired, governanceFrom } from './governance.js';
 import { INCIDENT_INDEX_ID, prepareIncidentIndex, projectIncidentView } from './incidentView.js';
 import { createRetrievalIndex, documentsFromProblem, indexObjectKey, saveProblemIndexes } from './retrievalIndex.js';
-import { bugJql, buildLiveTicket, confluenceCql, incidentJql, loadLiveWorkspace, loadQueueFacts, similarJql } from './queue.js';
+import {
+  JIRA_SEARCH_MAX_RESULTS,
+  SLA_JQL,
+  bugJql,
+  buildLiveTicket,
+  confluenceCql,
+  incidentJql,
+  loadLiveWorkspace,
+  loadQueueFacts,
+  similarJql,
+  isHighPriority,
+} from './queue.js';
 import { matchingOpenProblem } from './issueIntake.js';
 import { hideCodeChanges } from './ticketView.js';
 import {
@@ -68,7 +90,7 @@ import {
 import { acceptWriteBack, runQuery } from './wikiAgent.js';
 import { buildDerivedIndex } from './wikiIndex.js';
 import { FRONTEND_INVOKE_PAYLOAD_LIMIT, OBJECT_STORE_LIMIT, jsonByteLength, utf8ByteLength } from './uploadBudget.js';
-import { LINT_REPORT_KEY, knowledgeObjects, lintReport, rawFile, rawObjectKey } from './knowledgeFiles.js';
+import { LINT_REPORT_KEY, SCHEMA_KEY, knowledgeObjects, libraryFiles, lintReport, rawFile, rawObjectKey } from './knowledgeFiles.js';
 
 export const SERVICE_KEY = 'csi';
 
@@ -101,6 +123,8 @@ export function createReadHandlers({
       readTicket(request?.context, request?.payload, { now, jira, problemStore }),
     getProblemResolution: (request) =>
       readProblem(request?.context, request?.payload, { problemStore }),
+    getProblemTimeline: (request) =>
+      readTimeline(request?.context, request?.payload, { problemStore }),
     openProblem: (request) => changeProblem(request, 'open', { problemStore, objectStore }),
     linkProblemTicket: (request) => changeProblem(request, 'link', { problemStore, objectStore }),
     recordProblemDiagnostic: (request) => changeProblem(request, 'diagnostic', { problemStore, objectStore }),
@@ -113,6 +137,12 @@ export function createReadHandlers({
     advanceInvestigation: (request) =>
       advanceInvestigation(request, { now, problemStore, objectStore, jira, bitbucket, model, embedder, vectorIndex, wikiIndex }),
     cancelInvestigationTask: (request) => changeProblem(request, 'cancel-task', { problemStore, objectStore }),
+    pauseInvestigation: (request) => changeProblem(request, 'pause', { problemStore, objectStore }),
+    resumeInvestigation: (request) => changeProblem(request, 'resume', { problemStore, objectStore }),
+    cancelInvestigation: (request) => changeProblem(request, 'cancel-investigation', { problemStore, objectStore }),
+    replanInvestigation: (request) => changeProblem(request, 'replan', { problemStore, objectStore }),
+    mergeProblems: (request) => mergeProblemRecords(request, { problemStore, objectStore }),
+    splitProblem: (request) => splitProblemRecord(request, { problemStore, objectStore }),
     rejectProblemHypothesis: (request) => changeProblem(request, 'reject', { problemStore, objectStore }),
     confirmProblemCause: (request) => changeProblem(request, 'cause', { problemStore, objectStore }),
     recordProblemRelationship: (request) => changeProblem(request, 'relationship', { problemStore, objectStore }),
@@ -153,6 +183,10 @@ export function createReadHandlers({
       readCustomer(request?.context, request?.payload, { jira, problemStore }),
     getManagementReport: (request) =>
       readReport(request?.context, { jira, problemStore }),
+    getAdminConsole: (request) =>
+      readAdmin(request?.context, { model, embedder, vectorIndex, objectStore }),
+    setGovernance: (request) => saveGovernance(request, { objectStore }),
+    purgeDerivedReports: (request) => purgeDerivedReports(request, { objectStore, now }),
     getDomainPack: () => ({
       id: customerServicePack.id,
       evidenceSources: customerServicePack.evidenceSources,
@@ -161,9 +195,11 @@ export function createReadHandlers({
     searchProblemEvidence: (request) => searchEvidence(request, { problemStore, objectStore }),
     getKnowledgeIntelligence: (request) =>
       readKnowledge(request?.context, { jira, problemStore, objectStore, model, embedder }),
+    readKnowledgeFile: (request) =>
+      readKnowledgeFile(request, { jira, objectStore }),
     searchWiki: (request) => searchCompiledWiki(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex }),
     writeBackKnowledge: (request) =>
-      writeBackKnowledge(request, { jira, problemStore, objectStore, model, embedder }),
+      writeBackKnowledge(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex }),
     compileKnowledge: (request) =>
       compileKnowledge(request, { jira, problemStore, objectStore, model, embedder, vectorIndex, wikiIndex, bitbucket, now }),
     lintKnowledge: (request) =>
@@ -238,16 +274,28 @@ async function advanceInvestigation(request, dependencies) {
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
+  const governance = await loadGovernance(objectStore);
+  if (existing.investigation?.hold === 'paused' || existing.investigation?.hold === 'cancelled') {
+    return toResolution(existing);
+  }
+  if (!searchBudgetOpen(existing, governance.maxSearches)) {
+    return finishProblemWrite(problemStore, objectStore, markSearchBlocked(existing));
+  }
   const clock = Date.parse(typeof dependencies.now === 'function' ? dependencies.now() : dependencies.now);
-  let state = prepareInvestigationRun(planInvestigation(existing), { now: Number.isNaN(clock) ? 0 : clock });
+  let state = stampTrace(existing, `TRC-${problemId}-${Number.isNaN(clock) ? 0 : clock}`);
+  state = prepareInvestigationRun(planInvestigation(state), { now: Number.isNaN(clock) ? 0 : clock });
   const running = state.investigation.tasks.filter((task) => task.status === 'Running').map((task) => task.id);
   for (const taskId of running) {
+    if (!searchBudgetOpen(state, governance.maxSearches)) {
+      state = markSearchBlocked(state);
+      break;
+    }
     const task = state.investigation.tasks.find((item) => item.id === taskId);
     try {
       const hits = await collectGapHits(state, task.gapId, request.context, dependencies);
-      state = finishInvestigationTask(state, { taskId, hits });
+      state = chargeSearch(finishInvestigationTask(state, { taskId, hits }), governance.maxSearches);
     } catch {
-      state = finishInvestigationTask(state, { taskId, failed: true });
+      state = chargeSearch(finishInvestigationTask(state, { taskId, failed: true }), governance.maxSearches);
     }
   }
   return finishProblemWrite(problemStore, objectStore, state);
@@ -270,15 +318,26 @@ async function searchOpenGaps(request, dependencies) {
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
+  const governance = await loadGovernance(objectStore);
+  if (existing.investigation?.hold === 'paused' || existing.investigation?.hold === 'cancelled') {
+    return toResolution(existing);
+  }
+  if (!searchBudgetOpen(existing, governance.maxSearches)) {
+    return finishProblemWrite(problemStore, objectStore, markSearchBlocked(existing));
+  }
   let state = refreshGaps(existing);
   for (const gapId of searchableGapIds(state)) {
+    if (!searchBudgetOpen(state, governance.maxSearches)) {
+      state = markSearchBlocked(state);
+      break;
+    }
     let hits = [];
     try {
       hits = await collectGapHits(state, gapId, request.context, dependencies);
     } catch {
       hits = [];
     }
-    state = stageGapHits(state, { gapId, hits });
+    state = chargeSearch(stageGapHits(state, { gapId, hits }), governance.maxSearches);
   }
   return finishProblemWrite(problemStore, objectStore, state);
 }
@@ -300,6 +359,13 @@ async function searchProblemGap(request, dependencies) {
   if (!existing) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
+  const governance = await loadGovernance(objectStore);
+  if (existing.investigation?.hold === 'paused' || existing.investigation?.hold === 'cancelled') {
+    return toResolution(existing);
+  }
+  if (!searchBudgetOpen(existing, governance.maxSearches)) {
+    return finishProblemWrite(problemStore, objectStore, markSearchBlocked(existing));
+  }
   let hits = [];
   try {
     hits = await collectGapHits(existing, request.payload?.gapId, request.context, dependencies);
@@ -309,7 +375,11 @@ async function searchProblemGap(request, dependencies) {
     }
     hits = [];
   }
-  return finishProblemWrite(problemStore, objectStore, stageGapHits(existing, { gapId: request.payload.gapId, hits }));
+  return finishProblemWrite(
+    problemStore,
+    objectStore,
+    chargeSearch(stageGapHits(existing, { gapId: request.payload.gapId, hits }), governance.maxSearches),
+  );
 }
 
 async function collectGapHits(state, gapId, context, dependencies) {
@@ -383,14 +453,53 @@ async function jiraHits(jira, jql, evidenceType) {
 async function readKnowledge(context, dependencies) {
   const decision = authorize(context, 'jsm.queue');
   if (!decision.allowed) {
-    return withLintSchedule(emptyKnowledge(decision.reason), dependencies, null);
+    return { ...(await withLintSchedule(emptyKnowledge(decision.reason), dependencies, null)), libraryFiles: [] };
   }
   const corpus = await loadCorpus(dependencies.objectStore);
   if (!corpus) {
-    return withPendingUploads(await withLintSchedule(emptyKnowledge('not_compiled'), dependencies, null), dependencies.objectStore);
+    return {
+      ...(await withPendingUploads(await withLintSchedule(emptyKnowledge('not_compiled'), dependencies, null), dependencies.objectStore)),
+      libraryFiles: [],
+    };
   }
   const visible = await filterCorpus(corpus, context, dependencies.jira);
-  return withPendingUploads(await withLintSchedule(projectKnowledge(visible), dependencies, corpus), dependencies.objectStore);
+  return {
+    ...(await withPendingUploads(await withLintSchedule(projectKnowledge(visible), dependencies, corpus), dependencies.objectStore)),
+    libraryFiles: libraryFiles(visible),
+  };
+}
+
+async function readKnowledgeFile(request, dependencies) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason };
+  }
+  const path = String(request?.payload?.path || '').trim();
+  if (!path.startsWith('knowledge-base/')) {
+    return { found: false };
+  }
+  const corpus = await loadCorpus(dependencies.objectStore);
+  if (!corpus) {
+    return { found: false };
+  }
+  const visible = await filterCorpus(corpus, request?.context, dependencies.jira);
+  const listed = libraryFiles(visible).find((item) => item.path === path);
+  if (!listed) {
+    return { found: false };
+  }
+  const generated = knowledgeObjects(visible).find((item) => item.key === path);
+  const catalog =
+    path === SCHEMA_KEY ||
+    path === LINT_REPORT_KEY ||
+    path === 'knowledge-base/wiki/index.md' ||
+    path === 'knowledge-base/wiki/log.md';
+  const stored = catalog ? undefined : await dependencies.objectStore.get(path);
+  return {
+    found: true,
+    path,
+    title: listed.title,
+    body: stored || generated?.body || '',
+  };
 }
 
 async function searchCompiledWiki(request, dependencies) {
@@ -443,13 +552,11 @@ async function writeBackKnowledge(request, dependencies) {
     return emptyKnowledge('not_compiled');
   }
   const page = acceptWriteBack(corpus, request?.payload?.text);
-  if (page && !(corpus.pages || []).some((item) => item.pageId === page.pageId)) {
+    if (page && !(corpus.pages || []).some((item) => item.pageId === page.pageId)) {
     page.access = accessForLocators(corpus, page.sourceRefs);
     corpus.pages.push(page);
     corpus.log = [...(corpus.log || []), { action: 'write_back', pageId: page.pageId }];
-    if (typeof dependencies.objectStore?.put === 'function') {
-      await persistKnowledge(dependencies.objectStore, corpus);
-    }
+    await storeCorpus(corpus, dependencies);
   }
   const visible = await filterCorpus(corpus, request?.context, dependencies.jira);
   return { ...(await withLintSchedule(projectKnowledge(visible), dependencies, corpus)), writeBackAccepted: Boolean(page) };
@@ -1655,12 +1762,16 @@ async function readTicket(context, payload, { now, jira, problemStore }) {
     action: 'read_confluence',
     at,
   });
+  const comments = typeof jira.comments === 'function' ? await jira.comments(issue.key).catch(() => []) : [];
+  const sla = typeof jira.sla === 'function' ? await jira.sla(issue.key).catch(() => null) : null;
   const ticket = buildLiveTicket({
     issue,
     similar: similar.items,
     bugs: bugs.items,
     incidents: incidents.items,
     pages: pages.items,
+    comments,
+    sla,
   });
   const problemId = await linkedProblemId(problemStore, issue.key);
   if (problemId) {
@@ -1912,13 +2023,14 @@ async function readCustomer(context, payload, { jira, problemStore }) {
   }
   const facts = await requireQueue(jira);
   const problems = await requireProblems(problemStore);
+  const breachedKeys = await breachedTicketKeys(jira);
   const organizations = organizationsFromIssues(facts.issues);
   if (organizations.length > 0) {
-    return customerGroup(organizations, customerId, problems, 'customer.segmentOrganization');
+    return customerGroup(organizations, customerId, problems, 'customer.segmentOrganization', breachedKeys);
   }
   const reporters = reportersFromIssues(facts.issues);
   if (reporters.length > 0) {
-    return customerGroup(reporters, customerId, problems, 'customer.segmentReporter');
+    return customerGroup(reporters, customerId, problems, 'customer.segmentReporter', breachedKeys);
   }
   return {
     found: false,
@@ -1929,7 +2041,19 @@ async function readCustomer(context, payload, { jira, problemStore }) {
   };
 }
 
-function customerGroup(groups, customerId, problems, segment) {
+async function breachedTicketKeys(jira) {
+  try {
+    const issues = await jira.search(SLA_JQL, JIRA_SEARCH_MAX_RESULTS);
+    return new Set((issues || []).map((item) => item.key).filter(Boolean));
+  } catch (error) {
+    if (error?.status === 400) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function customerGroup(groups, customerId, problems, segment, breachedKeys) {
   const match = groups.find((item) => item.id === customerId);
   if (!match) {
     return {
@@ -1940,7 +2064,7 @@ function customerGroup(groups, customerId, problems, segment) {
     };
   }
   const keys = new Set(match.issues.map((item) => item.key));
-  const high = match.issues.filter((item) => item.priority === 'High' || item.priority === 'Highest').length;
+  const high = match.issues.filter((item) => isHighPriority(item.priority)).length;
   return customerFromFacts({
     customerId: match.id,
     name: match.name,
@@ -1948,10 +2072,105 @@ function customerGroup(groups, customerId, problems, segment) {
     open: match.issues.length,
     high,
     unassigned: null,
-    sla: null,
+    sla: breachedKeys ? match.issues.filter((item) => breachedKeys.has(item.key)).length : null,
     issues: match.issues,
     problems: problems.filter((item) => (item.tickets || []).some((key) => keys.has(key))),
   });
+}
+
+async function loadGovernance(objectStore) {
+  return governanceFrom(await readJsonObject(objectStore, GOVERNANCE_KEY), governanceDefaults);
+}
+
+async function saveGovernance(request, { objectStore }) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
+  }
+  if (typeof objectStore?.put !== 'function') {
+    throw new Error('object store is not configured');
+  }
+  const governance = governanceFrom(request?.payload, governanceDefaults);
+  await objectStore.put(GOVERNANCE_KEY, JSON.stringify(governance));
+  return { found: true, governance };
+}
+
+async function purgeDerivedReports(request, { objectStore, now }) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
+  }
+  const governance = await loadGovernance(objectStore);
+  const record = await loadLintRecord(objectStore);
+  const clock = typeof now === 'function' ? now() : now;
+  if (!derivedReportExpired(record.lastAt, governance.retentionDays, clock)) {
+    return { found: true, deleted: 0, governance };
+  }
+  if (typeof objectStore?.delete === 'function') {
+    await objectStore.delete(LINT_REPORT_KEY);
+  }
+  await saveLintRecord(objectStore, { ...record, lastAt: null, findings: [] });
+  return { found: true, deleted: 1, governance };
+}
+
+async function mergeProblemRecords(request, { problemStore, objectStore }) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const problemId = request?.payload?.problemId;
+  const sourceId = request?.payload?.sourceProblemId;
+  const target = problemId ? await problemStore.read(problemId) : null;
+  const source = sourceId ? await problemStore.read(sourceId) : null;
+  if (!target || !source) {
+    return { found: false, problemId: problemId || sourceId, source: { kind: 'sql' } };
+  }
+  const merged = mergeProblems(target, source, { reason: request.payload.reason });
+  await finishProblemWrite(problemStore, objectStore, merged.target);
+  await finishProblemWrite(problemStore, objectStore, merged.source);
+  return toResolution(merged.target);
+}
+
+async function splitProblemRecord(request, { problemStore, objectStore }) {
+  const decision = authorize(request?.context, 'jsm.queue');
+  if (!decision.allowed) {
+    return { found: false, reason: decision.reason, source: { kind: 'unavailable', reason: decision.reason } };
+  }
+  if (!problemStore) {
+    throw new Error('problem store is not configured');
+  }
+  const existing = request?.payload?.problemId ? await problemStore.read(request.payload.problemId) : null;
+  if (!existing) {
+    return { found: false, problemId: request?.payload?.problemId, source: { kind: 'sql' } };
+  }
+  const split = splitProblem(existing, {
+    problemId: request.payload?.newProblemId,
+    ticketKeys: request.payload?.ticketKeys,
+    summary: request.payload?.summary,
+  });
+  await finishProblemWrite(problemStore, objectStore, split.created);
+  await finishProblemWrite(problemStore, objectStore, split.remaining);
+  return toResolution(split.remaining);
+}
+
+async function readAdmin(context, { model, embedder, vectorIndex, objectStore } = {}) {
+  const installed = Boolean(context?.installContext || context?.installation || context?.cloudId);
+  const governance = await loadGovernance(objectStore);
+  return {
+    installed,
+    compiler: typeof model?.complete === 'function' || typeof model?.ingest === 'function',
+    embedder: typeof embedder?.embedMany === 'function',
+    vectorIndex: Boolean(vectorIndex),
+    governance,
+    connectors: [
+      { id: 'jira', label: 'admin.jira', detail: installed ? 'admin.jiraReady' : 'admin.jiraMissing' },
+      { id: 'confluence', label: 'admin.confluence', detail: 'admin.confluenceReady' },
+      { id: 'bitbucket', label: 'admin.bitbucket', detail: 'admin.bitbucketBlocked' },
+    ],
+  };
 }
 
 async function readReport(context, { jira, problemStore }) {
@@ -2018,6 +2237,27 @@ async function readProblem(context, payload, { problemStore }) {
     return { found: false, problemId, source: { kind: 'sql' } };
   }
   return toResolution(state);
+}
+
+async function readTimeline(context, payload, { problemStore }) {
+  const resolution = await readProblem(context, payload, { problemStore });
+  if (!resolution.found) {
+    return { ...resolution, timeline: [] };
+  }
+  const tasks = resolution.problem.tasks || [];
+  const audit = resolution.problem.audit || [];
+  return {
+    found: true,
+    problemId: resolution.problem.id,
+    source: resolution.source,
+    timeline: audit.map((item) => ({
+      id: item.id,
+      action: item.action,
+      summary: item.summary,
+      taskId: item.taskId,
+      task: tasks.find((task) => task.id === item.taskId) || null,
+    })),
+  };
 }
 
 async function changeProblem(request, kind, { problemStore, objectStore, now = () => new Date().toISOString() }) {
@@ -2098,6 +2338,18 @@ function transition(kind, existing, payload, now) {
   }
   if (kind === 'cancel-task') {
     return cancelInvestigationTask(existing, payload);
+  }
+  if (kind === 'pause') {
+    return pauseInvestigation(existing);
+  }
+  if (kind === 'resume') {
+    return resumeInvestigation(existing);
+  }
+  if (kind === 'cancel-investigation') {
+    return cancelInvestigation(existing);
+  }
+  if (kind === 'replan') {
+    return replanInvestigation(existing);
   }
   if (kind === 'hypothesis') {
     return proposeHypothesis(existing, payload);

@@ -1,4 +1,5 @@
 import { sql as forgeSql } from '@forge/sql';
+import { canonicalInvestigationStatus } from './investigationState.js';
 import { applyMigrations } from './migration.js';
 
 let schemaReady;
@@ -9,7 +10,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await ensure();
       const problem = await query(
         sql,
-        'SELECT problem_id, summary, status, investigation_status, investigation_depth FROM problems WHERE problem_id = ?',
+        'SELECT problem_id, summary, status, investigation_status, investigation_depth, investigation_hold, investigation_trace, investigation_searches FROM problems WHERE problem_id = ?',
         problemId,
       );
       if (problem.rows.length === 0) {
@@ -111,8 +112,11 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
         summary: row.summary,
         status: row.status,
         investigation: {
-          status: row.investigation_status || 'Running',
+          status: canonicalInvestigationStatus(row.investigation_status),
           depth: row.investigation_depth || 0,
+          hold: row.investigation_hold || null,
+          traceId: row.investigation_trace || null,
+          searches: Number(row.investigation_searches) || 0,
           tasks: (planTasks?.rows || []).map((item) => ({
             id: item.task_id,
             taskType: item.task_type,
@@ -284,12 +288,15 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
       await query(
         sql,
-        'INSERT INTO problems (problem_id, summary, status, investigation_status, investigation_depth) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO problems (problem_id, summary, status, investigation_status, investigation_depth, investigation_hold, investigation_trace, investigation_searches) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         problemId,
         state.summary,
         state.status,
-        state.investigation?.status || 'Running',
+        state.investigation?.status || 'Planned',
         state.investigation?.depth || 0,
+        state.investigation?.hold || null,
+        state.investigation?.traceId || null,
+        state.investigation?.searches || 0,
       );
       for (const ticketKey of state.tickets) {
         await query(

@@ -19,6 +19,56 @@ status: active
 推断写在综合页，并带原文定位。模型整理和未确认假设都不是已验证事实。
 `;
 
+const DELETABLE_SOURCES = new Set(['upload', 'text', 'confluence', 'monitor', 'log', 'external']);
+
+export function libraryFiles(corpus = {}) {
+  const rawByKey = new Map((corpus.raw || []).map((document) => [rawKey(document), document]));
+  const pageByKey = new Map((corpus.pages || []).map((page) => [wikiKey(page.pageId), page]));
+  const catalogOrder = ['knowledge-base/wiki/index.md', 'knowledge-base/wiki/log.md', 'knowledge-base/wiki/lint_report.md'];
+  return knowledgeObjects(corpus)
+    .map((file) => {
+    const raw = rawByKey.get(file.key);
+    if (raw) {
+      return {
+        path: file.key,
+        title: raw.title || raw.id,
+        folder: 'raw',
+        source: raw.source || '',
+        id: raw.id,
+        deletable: DELETABLE_SOURCES.has(raw.source),
+      };
+    }
+    if (file.key === SCHEMA_KEY) {
+      return { path: file.key, title: 'SCHEMA.md', folder: '', source: '', deletable: false };
+    }
+    if (file.key === LINT_REPORT_KEY) {
+      return { path: file.key, title: 'lint_report.md', folder: 'wiki', source: '', deletable: false };
+    }
+    const page = pageByKey.get(file.key);
+    const pageId = page?.pageId || '';
+    const folder =
+      pageId === 'wiki/index' || pageId === 'wiki/log' || !pageId.includes('/')
+        ? 'wiki'
+        : `wiki/${pageId.split('/')[0]}`;
+    return {
+      path: file.key,
+      title: page?.title || file.key.split('/').pop(),
+      folder,
+      source: '',
+      pageId,
+      deletable: false,
+    };
+    })
+    .sort((left, right) => {
+      const leftCatalog = catalogOrder.indexOf(left.path);
+      const rightCatalog = catalogOrder.indexOf(right.path);
+      if (left.folder === 'wiki' && right.folder === 'wiki' && (leftCatalog !== -1 || rightCatalog !== -1)) {
+        return (leftCatalog === -1 ? 99 : leftCatalog) - (rightCatalog === -1 ? 99 : rightCatalog);
+      }
+      return 0;
+    });
+}
+
 export function knowledgeObjects(corpus = {}) {
   const objects = [
     { key: SCHEMA_KEY, body: SCHEMA_MARKDOWN },

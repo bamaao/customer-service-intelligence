@@ -95,6 +95,7 @@ test('reporters stay separate from the queue and do not inherit its sla count', 
   assert.equal(view.customer.name, 'Ada');
   assert.equal(view.customer.sla[0].basis, 'customer.basisSlaMissing');
   assert.equal(view.customer.recentProblems[0].problemId, 'PRB-7');
+  assert.equal(view.customer.trends[0].count, 1);
   assert.equal(JSON.stringify(view).includes('probability'), false);
 });
 
@@ -103,4 +104,43 @@ test('a missing SLA field is omitted instead of shown as zero breaches', () => {
   assert.equal(report.metrics.some((metric) => metric.key === 'sla'), false);
   assert.equal(report.findings[0].basis, 'customer.basisClear');
   assert.equal(report.findings[1].basis, 'customer.basisSlaMissing');
+});
+
+test('customer and report trends count open tickets, linked problems, and repeated summaries', () => {
+  const issues = [
+    { key: 'SD-1', summary: 'Timeout' },
+    { key: 'SD-2', summary: 'Timeout' },
+    { key: 'SD-3', summary: 'Login' },
+  ];
+  const view = customerFromFacts({
+    customerId: 'org-1',
+    name: 'Northwind',
+    open: 3,
+    high: 0,
+    unassigned: 0,
+    sla: 1,
+    issues,
+    problems: [{ ...problems[0], tickets: ['SD-1'] }],
+  });
+  const report = managementFromFacts({ open: 3, high: 0, unassigned: 0, sla: 1, problems, issues });
+  assert.equal(view.customer.trends.find((item) => item.key === 'open').count, 3);
+  assert.equal(view.customer.trends.find((item) => item.key === 'problems').count, 1);
+  assert.equal(view.customer.trends.find((item) => item.key === 'repeats').count, 1);
+  assert.equal(view.customer.trends[0].basis, 'customer.basisTrendOpen');
+  assert.equal(report.trends.find((item) => item.key === 'repeats').count, 1);
+  assert.equal(JSON.stringify({ view, report }).includes('probability'), false);
+});
+
+test('a localized high priority still marks the customer product degraded', () => {
+  const view = customerFromFacts({
+    customerId: 'org-1',
+    name: 'Northwind',
+    open: 1,
+    high: 1,
+    unassigned: 0,
+    sla: 0,
+    issues: [{ key: 'ITS-6267', summary: '504', priority: '严重', status: '等待支持', project: 'IT Support' }],
+    problems: [],
+  });
+  assert.equal(view.customer.products[0].status, 'Degraded');
 });

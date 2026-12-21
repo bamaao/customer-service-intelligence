@@ -28,13 +28,13 @@ export function createBitbucketClient({
     async changes(issueKey) {
       const query = pullRequestQuery(issueKey);
       if (!query) {
-        return emptyChanges();
+        return emptyChanges('invalid_issue_key');
       }
       let workspaces;
       try {
         workspaces = await workspacesFor(requestBitbucket, urlRoute);
       } catch {
-        return emptyChanges();
+        return emptyChanges('workspace_scopes_unavailable');
       }
       const pullRequests = [];
       const commits = [];
@@ -74,8 +74,8 @@ export function createBitbucketClient({
   };
 }
 
-function emptyChanges() {
-  return { pullRequests: [], commits: [], deployments: [] };
+function emptyChanges(reason) {
+  return { pullRequests: [], commits: [], deployments: [], ...(reason ? { reason } : {}) };
 }
 
 function roomFor(items, item) {

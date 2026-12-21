@@ -18,7 +18,7 @@ const ENTITY_TYPES = new Set([
   'knowledge',
 ]);
 const FINDING_KINDS = new Set(['stale', 'conflict', 'overlap']);
-const QUERY_STEPS = 3;
+const QUERY_STEPS = 8;
 
 export function ingestDocument(document) {
   return {
@@ -95,7 +95,7 @@ export function structuralLint(corpus) {
     }
   }
   const orphans = pages
-    .filter((page) => (page.links || []).length === 0 && (inbound.get(page.pageId) || 0) === 0)
+    .filter((page) => page.pageId !== 'wiki/index' && page.pageId !== 'wiki/log' && (inbound.get(page.pageId) || 0) === 0)
     .map((page) => page.pageId);
   const danglingRaw = [];
   for (const page of pages) {
@@ -129,7 +129,8 @@ export async function runQuery({ corpus, query, embedder, vectorIndex, wikiIndex
   }
   let expanded = [];
   let raw = null;
-  let expandedOnce = false;
+  let expandCount = 0;
+  let rawCount = 0;
   let rawChecked = false;
   const trace = [];
   for (let step = 1; step <= QUERY_STEPS; step += 1) {
@@ -150,20 +151,28 @@ export async function runQuery({ corpus, query, embedder, vectorIndex, wikiIndex
     }
     const action = decision?.action;
     trace.push({ step, action: action || 'invalid' });
-    if (action === 'expand' && !expandedOnce) {
-      expandedOnce = true;
-      expanded = (await expand(corpus, hits[0].pageId, 2) || []).slice(0, 6);
+    if (action === 'expand' && expandCount < 2) {
+      expandCount += 1;
+      const center = expanded[0]?.pageId || hits[0].pageId;
+      const next = (await expand(corpus, center, 2) || []).slice(0, 6);
+      expanded = [...expanded, ...next.filter((item) => !expanded.some((seen) => seen.pageId === item.pageId))];
       continue;
     }
-    if (action === 'raw' && !rawChecked) {
+    if (action === 'raw' && rawCount < 2) {
+      rawCount += 1;
       rawChecked = true;
-      const locator = (hits[0].sourceRefs || [])[0];
+      const locator = decision.locator || (hits[0].sourceRefs || [])[0];
       raw = locator ? inspect(corpus, locator) : null;
       continue;
     }
     if (action === 'answer' && typeof decision.text === 'string') {
       const cites = citedSources(decision.text);
       const allowed = new Set(allowedCitations);
+      const numeric = /\d/.test(decision.text.replace(/\[来源:\s*[^\]]+\]/g, ''));
+      if (numeric && !rawChecked) {
+        trace.push({ step, action: 'rejected' });
+        return { hits, answer: null, trace };
+      }
       if (cites.length > 0 && cites.every((cite) => allowed.has(cite))) {
         return {
           hits,

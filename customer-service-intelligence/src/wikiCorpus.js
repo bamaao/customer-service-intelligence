@@ -543,12 +543,37 @@ export function expandLinks(corpus, pageId, hops = 1) {
   return found.map((page) => toHit(page, null));
 }
 
-export function readWikiPage(corpus, pageId) {
-  return (corpus?.pages || []).find((page) => page.pageId === pageId) || null;
+export function readWikiPage(corpus, pageId, sections) {
+  const page = (corpus?.pages || []).find((item) => item.pageId === pageId) || null;
+  if (!page || !Array.isArray(sections) || sections.length === 0) {
+    return page;
+  }
+  return { ...page, body: sectionText(page.body, sections) };
 }
 
 export function inspectRaw(corpus, locator) {
-  return (corpus?.raw || []).find((item) => item.id === locator || item.locator === locator) || null;
+  const rawLocator = String(locator || '');
+  const lineMatch = rawLocator.match(/^(.*)#L(\d+)$/);
+  const key = lineMatch ? lineMatch[1] : rawLocator;
+  const found = (corpus?.raw || []).find((item) => item.id === key || item.locator === key) || null;
+  if (!found || !lineMatch) {
+    return found;
+  }
+  const line = String(found.text || '').split(/\r?\n/)[Number(lineMatch[2]) - 1];
+  return line == null ? null : { ...found, locator: rawLocator, text: line };
+}
+
+function sectionText(body, sections) {
+  const wanted = new Set(sections.map((item) => String(item).replace(/^##\s*/, '').trim()).filter(Boolean));
+  const chunks = String(body || '').split(/^## /m);
+  const kept = chunks.filter((chunk, index) => {
+    if (index === 0) {
+      return false;
+    }
+    const title = chunk.split('\n')[0].trim();
+    return wanted.has(title);
+  });
+  return kept.map((chunk) => `## ${chunk}`.trim()).join('\n\n');
 }
 
 export function emptyKnowledge(reason) {
@@ -564,6 +589,7 @@ export function emptyKnowledge(reason) {
     pipeline: pipelineSteps(0, 0, 0, false),
     rawDocuments: [],
     updates: [],
+    libraryFiles: [],
     engine: {
       denseEmbedder: false,
       synthesis: 'rules',

@@ -165,7 +165,7 @@ test('solution criteria and evidence links are stored with the hypothesis', asyn
   assert.equal(plan.params[9], 'support_confirmation');
   assert.deepEqual(link.params.slice(1), ['HYP-0001', 'EV-0001', 'supporting']);
   assert.equal(hypothesis.params[3], 'Supported');
-  assert.equal(state.status, 'Investigation');
+  assert.equal(state.status, 'AwaitingInformation');
   assert.equal(provenance, undefined);
   assert.equal(relationship.params[2], 'correlation');
   assert.equal(gap.params[1], 'GAP-link-ticket');

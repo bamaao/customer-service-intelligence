@@ -138,7 +138,41 @@ export function workspaceFromCounts({ open, high, unassigned, sla, issues }) {
   };
 }
 
-export function buildLiveTicket({ issue, similar = [], bugs = [], incidents = [], pages = [] }) {
+export function isHighPriority(priority) {
+  const value = String(priority || '');
+  return /^(High|Highest|Critical)$/i.test(value) || value === '高' || value === '最高' || value === '严重';
+}
+
+export function isWaitingStatus(status) {
+  return /wait|等待/i.test(String(status || ''));
+}
+
+export function ticketSlaRisk({ issue = {}, sla = null } = {}) {
+  const reasons = [];
+  if (sla?.breached) {
+    reasons.push('ticket.basisSlaBreached');
+  } else if (Number.isFinite(sla?.remainingMillis) && sla.remainingMillis <= 4 * 60 * 60 * 1000) {
+    reasons.push('ticket.basisSlaSoon');
+  }
+  if (isHighPriority(issue.priority)) {
+    reasons.push('ticket.basisHigh');
+  }
+  if (!issue.assignee) {
+    reasons.push('ticket.basisUnassigned');
+  }
+  if (isWaitingStatus(issue.status)) {
+    reasons.push('ticket.basisWaiting');
+  }
+  return {
+    level: reasons.includes('ticket.basisSlaBreached') ? 'breached' : reasons.length ? 'watch' : 'clear',
+    reasons,
+    basis: 'ticket.slaRuleBasis',
+    prediction: false,
+    slaAvailable: sla != null,
+  };
+}
+
+export function buildLiveTicket({ issue, similar = [], bugs = [], incidents = [], pages = [], comments = [], sla = null }) {
   const evidence = [];
   if (similar.length > 0) {
     evidence.push({
@@ -159,6 +193,13 @@ export function buildLiveTicket({ issue, similar = [], bugs = [], incidents = []
       title: 'ticket.incidents',
       detail: incidents.map((item) => `${item.key} · ${item.summary}`).join(' · '),
       locator: incidents.map((item) => item.key).join(', '),
+    });
+  }
+  if (issue.attachments?.length) {
+    evidence.push({
+      title: 'ticket.attachments',
+      detail: issue.attachments.map((item) => item.filename).join(' · '),
+      locator: issue.attachments.map((item) => item.id).join(', '),
     });
   }
   if (pages.length > 0) {
@@ -185,6 +226,9 @@ export function buildLiveTicket({ issue, similar = [], bugs = [], incidents = []
       description: issue.description ?? '',
       understanding: observeTicket(issue),
       evidence,
+      comments,
+      ...(issue.attachments?.length ? { attachments: issue.attachments } : {}),
+      slaRisk: ticketSlaRisk({ issue, sla }),
     },
   };
 }

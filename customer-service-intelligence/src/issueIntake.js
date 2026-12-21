@@ -37,10 +37,24 @@ function organizationContext(value) {
   return [{ label: 'field.organization', value: name }];
 }
 
-export async function recordIntake(store, event) {
+export async function recordIntake(store, event, jira) {
   const intake = intakeIssue(event);
   if (!intake) {
     return { accepted: false, reason: 'no_issue' };
+  }
+  if (!intake.description && typeof jira?.issue === 'function') {
+    try {
+      const issue = await jira.issue(intake.ticketKey);
+      if (issue) {
+        intake.summary = intake.summary || issue.summary || '';
+        intake.description = issue.description || '';
+        if (intake.context.length === 0 && issue.organization?.name) {
+          intake.context = [{ label: 'field.organization', value: issue.organization.name }];
+        }
+      }
+    } catch {
+      // Keep the event fields when the issue cannot be reloaded.
+    }
   }
   const existing = await store.read(intake.problemId);
   if (existing) {

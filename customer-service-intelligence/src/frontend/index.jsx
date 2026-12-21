@@ -17,6 +17,7 @@ import { PlaceholderPage } from './PlaceholderPage';
 import { ServiceWorkspace } from './ServiceWorkspace';
 import { Customer360 } from './Customer360';
 import { AgentWorkspace } from './AgentWorkspace';
+import { AdminConsole } from './AdminConsole';
 import { ManagementReport } from './ManagementReport';
 import { IncidentIntelligence } from './IncidentIntelligence';
 import { KnowledgeIntelligence } from './KnowledgeIntelligence';
@@ -153,6 +154,10 @@ const Page = () => {
     return <KnowledgeIntelligence />;
   }
 
+  if (path === '/admin') {
+    return <AdminConsole />;
+  }
+
   const item = NAV_ITEMS.find((entry) => entry.path === path);
   if (!item) {
     return (
@@ -193,6 +198,16 @@ const App = () => {
     return (
       <StaticNavigation pathname={`/ticket-intelligence/${ticketKey ?? ''}`}>
         <TicketIntelligence ticketKey={ticketKey} />
+      </StaticNavigation>
+    );
+  }
+  if (
+    context.extension?.type === 'jiraServiceManagement:queuePage' ||
+    context.extension?.type === 'customerServiceManagement:queuePage'
+  ) {
+    return (
+      <StaticNavigation pathname="/service-workspace">
+        <ServiceWorkspace />
       </StaticNavigation>
     );
   }

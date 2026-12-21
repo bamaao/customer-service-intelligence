@@ -374,6 +374,55 @@ const TicketDetail = ({ ticketKey }) => {
         </Stack>
       ) : null}
 
+      {ticket.slaRisk ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.slaRisk')}
+          </Heading>
+          <Lozenge appearance={ticket.slaRisk.level === 'breached' ? 'removed' : ticket.slaRisk.level === 'watch' ? 'warning' : 'success'}>
+            {text(`ticket.slaLevel.${ticket.slaRisk.level}`)}
+          </Lozenge>
+          <Text size="small" color="color.text.subtle">
+            {text(ticket.slaRisk.basis)}
+          </Text>
+          {(ticket.slaRisk.reasons || []).map((reason) => (
+            <Text key={reason} size="small">
+              {text(reason)}
+            </Text>
+          ))}
+        </Stack>
+      ) : null}
+
+      {ticket.comments?.length ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.comments')}
+          </Heading>
+          <List type="unordered">
+            {ticket.comments.map((comment) => (
+              <ListItem key={comment.id || comment.body}>
+                <Text>{comment.author ? `${comment.author}: ${comment.body}` : comment.body}</Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
+      {ticket.attachments?.length ? (
+        <Stack space="space.100">
+          <Heading size="small" as="h2">
+            {text('ticket.attachments')}
+          </Heading>
+          <List type="unordered">
+            {ticket.attachments.map((item) => (
+              <ListItem key={item.id}>
+                <Text>{text('ticket.attachmentItem', { name: item.filename, type: item.mimeType || 'file', size: item.size })}</Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
       {sections.conclusion ? (
         <Stack space="space.100">
           <Heading size="small" as="h2">

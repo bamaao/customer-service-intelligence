@@ -16,6 +16,74 @@ modules:
       title:
         i18n: panel.title
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jiraServiceManagement:queuePage:
+    - key: csi-queue
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title:
+        i18n: queue.title
+  customerServiceManagement:queuePage:
+    - key: csi-csm-queue
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title:
+        i18n: queue.title
+  rovo:agent:
+    - key: csi-reader
+      name: CSI Reader
+      description: Reads tickets, problems, and compiled wiki pages. It does not confirm causes or write to Jira.
+      prompt: |
+        You are a read-only customer service assistant.
+        Use read-ticket, read-problem, and search-wiki to fetch current records.
+        Do not confirm a hypothesis, do not close a problem, and do not write to Jira, Confluence, or Bitbucket.
+        Investigation state lives in the app store, not in this conversation.
+        SLA comments are rule checks, not predicted probabilities.
+      conversationStarters:
+        - Read ticket SD-9
+        - Read problem PRB-7
+        - Search the wiki for HTTP 504
+      actions:
+        - read-ticket
+        - read-problem
+        - search-wiki
+  action:
+    - key: read-ticket
+      name: Read ticket
+      function: rovoReadTicket
+      actionVerb: GET
+      description: Read one service desk ticket, including comments and the rule-based SLA risk.
+      inputs:
+        ticketKey:
+          title: Ticket key
+          type: string
+          required: true
+          description: Jira issue key such as SD-9
+    - key: read-problem
+      name: Read problem
+      function: rovoReadProblem
+      actionVerb: GET
+      description: Read one saved problem investigation without changing it.
+      inputs:
+        problemId:
+          title: Problem id
+          type: string
+          required: true
+          description: Saved problem id such as PRB-7
+    - key: search-wiki
+      name: Search wiki
+      function: rovoSearchWiki
+      actionVerb: GET
+      description: Search the compiled wiki and return cited hits. Answers stay unconfirmed.
+      inputs:
+        query:
+          title: Query
+          type: string
+          required: true
+          description: Search text from the ticket or the user
   confluence:globalPage:
     - key: csi-confluence
       resource: main
@@ -68,6 +136,12 @@ modules:
       timeoutSeconds: 900
     - key: confluencePageEvent
       handler: index.onConfluencePageEvent
+    - key: rovoReadTicket
+      handler: index.rovoReadTicket
+    - key: rovoReadProblem
+      handler: index.rovoReadProblem
+    - key: rovoSearchWiki
+      handler: index.rovoSearchWiki
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -89,6 +163,8 @@ permissions:
     - read:confluence-content.all
     - read:confluence-content.summary
     - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
     - write:confluence-content
     - write:servicedesk-request
   external:

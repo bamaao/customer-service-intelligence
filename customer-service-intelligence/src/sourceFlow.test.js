@@ -87,7 +87,7 @@ test('accepted code and deployment hits stay evidence, and one approved reply is
   assert.equal(replies[0].issueKey, 'SD-9');
   assert.equal(replies[0].body, 'We are investigating the timeout.');
   assert.equal(posted.problem.actions[0].resultRef, '15');
-  assert.equal(posted.problem.status, 'Investigation');
+  assert.equal(posted.problem.status, 'InResolution');
   assert.equal(posted.problem.hypotheses.length, 0);
   assert.match(posted.problem.audit.at(-1).summary, /public reply/);
 });

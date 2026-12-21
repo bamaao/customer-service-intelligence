@@ -3,7 +3,7 @@ import { invoke } from '@forge/bridge';
 import {
   Box,
   Button,
-  DynamicTable,
+  CodeBlock,
   FilePicker,
   Heading,
   Inline,
@@ -26,23 +26,78 @@ import {
   Textfield,
   xcss,
 } from '@forge/react';
-import { useAppNavigation } from './navigation';
 import { useText } from './text';
 import { invokePayloadFits } from '../uploadBudget.js';
 
-const STATUS_APPEARANCE = {
-  warning: 'warning',
-  success: 'success',
-  neutral: 'neutral',
-  information: 'information',
-};
-
-const metricColumnStyles = xcss({
-  flexGrow: 1,
-  minWidth: '120px',
+const libraryRowStyles = xcss({
+  width: '100%',
 });
 
-const formatCount = (value) => Number(value).toLocaleString('en-US');
+const libraryNavStyles = xcss({
+  width: '42%',
+  minWidth: '0px',
+  maxWidth: '42%',
+  maxHeight: '720px',
+  overflow: 'auto',
+});
+
+const libraryBodyStyles = xcss({
+  width: '56%',
+  minWidth: '0px',
+  maxWidth: '56%',
+  maxHeight: '720px',
+  overflow: 'auto',
+});
+
+const libraryItemStyles = xcss({
+  padding: 'space.100',
+  borderColor: 'color.border',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
+  borderRadius: 'radius.medium',
+  backgroundColor: 'elevation.surface',
+});
+
+const libraryItemSelectedStyles = xcss({
+  padding: 'space.100',
+  borderColor: 'color.border.selected',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
+  borderRadius: 'radius.medium',
+  backgroundColor: 'color.background.selected',
+});
+
+const libraryOpenStyles = xcss({
+  width: '100%',
+  textAlign: 'start',
+  backgroundColor: 'elevation.surface',
+});
+
+const libraryOpenSelectedStyles = xcss({
+  width: '100%',
+  textAlign: 'start',
+  backgroundColor: 'color.background.selected',
+});
+
+const FOLDER_ORDER = ['', 'raw', 'wiki', 'wiki/sources', 'wiki/concepts', 'wiki/entities', 'wiki/claims', 'wiki/syntheses', 'wiki/archive'];
+
+const groupLibraryFiles = (files) => {
+  const byFolder = new Map();
+  for (const file of files || []) {
+    const folder = file.folder || '';
+    if (!byFolder.has(folder)) {
+      byFolder.set(folder, []);
+    }
+    byFolder.get(folder).push(file);
+  }
+  return [...byFolder.keys()]
+    .sort((left, right) => {
+      const leftIndex = FOLDER_ORDER.indexOf(left);
+      const rightIndex = FOLDER_ORDER.indexOf(right);
+      return (leftIndex === -1 ? 99 : leftIndex) - (rightIndex === -1 ? 99 : rightIndex) || left.localeCompare(right);
+    })
+    .map((folder) => ({ folder, files: byFolder.get(folder) }));
+};
 
 const LINT_HOURS = Array.from({ length: 24 }, (_, hour) => {
   const label = `${String(hour).padStart(2, '0')}:00`;
@@ -56,73 +111,13 @@ const UPLOAD_REJECTION = {
   empty: 'knowledge.addSourceEmpty',
 };
 
-const COMPILER_TEXT = {
-  'llama-3.3-70b': 'knowledge.compiler.llama',
-  not_configured: 'knowledge.compiler.not_configured',
-  model: 'knowledge.compiler.model',
-};
-
 const shownReason = (text, reason) => {
   const key = `knowledge.reason.${reason}`;
   const translated = text(key);
   return translated === key ? reason : translated;
 };
 
-const sourcePath = (update) => {
-  if (update.sourceKind === 'problem') {
-    return `/problem-resolution/${update.source}`;
-  }
-  if (update.sourceKind === 'ticket') {
-    return `/ticket-intelligence/${update.source}`;
-  }
-  return null;
-};
-
-const Metric = ({ label, value }) => (
-  <Stack space="space.050" alignInline="start">
-    <Text size="small" color="color.text.subtlest">
-      {label}
-    </Text>
-    <Heading size="xlarge" as="div">
-      {formatCount(value)}
-    </Heading>
-  </Stack>
-);
-
-const SourceCell = ({ update, navigate }) => {
-  const path = sourcePath(update);
-  if (!path) {
-    return <Text>{update.source}</Text>;
-  }
-  return (
-    <Pressable onClick={() => navigate(path)}>
-      <Text color="color.link">{update.source}</Text>
-    </Pressable>
-  );
-};
-
-const buildRows = (updates, navigate, text) =>
-  updates.map((update) => ({
-    key: update.pageId || update.title,
-    cells: [
-      { key: update.title, content: text(update.title) },
-      {
-        key: update.source,
-        content: <SourceCell update={update} navigate={navigate} />,
-      },
-      {
-        key: `${update.status}-${update.title}`,
-        content: (
-          <Lozenge appearance={STATUS_APPEARANCE[update.tone] || 'neutral'}>
-            {text(update.status)}
-          </Lozenge>
-        ),
-      },
-    ],
-  }));
-
 export const KnowledgeIntelligence = () => {
-  const { navigate } = useAppNavigation();
   const { text } = useText();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -144,6 +139,9 @@ export const KnowledgeIntelligence = () => {
   const [fetchingPageId, setFetchingPageId] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploadRejected, setUploadRejected] = useState('');
+  const [selectedPath, setSelectedPath] = useState('');
+  const [fileBody, setFileBody] = useState('');
+  const [fileNote, setFileNote] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -236,16 +234,38 @@ export const KnowledgeIntelligence = () => {
       });
   };
 
+  const openLibraryFile = (path) => {
+    setSelectedPath(path);
+    setFileNote('');
+    invoke('readKnowledgeFile', { path })
+      .then((result) => {
+        if (result?.found) {
+          setFileBody(result.body || '');
+          return;
+        }
+        setFileBody('');
+        setFileNote(text('knowledge.libraryMissing'));
+      })
+      .catch((caught) => {
+        setFileBody('');
+        setFileNote(caught instanceof Error ? caught.message : text('knowledge.couldNotLoad'));
+      });
+  };
+
   const bodyKey =
     tab === 0
       ? 'knowledge.ingestBody'
-      : !data.compiled && data.source?.reason === 'no_corpus'
-        ? 'knowledge.noCorpusBody'
-        : data.compiled
-          ? data.engine?.denseEmbedder
-            ? 'knowledge.indexLiveDense'
-            : 'knowledge.indexLive'
-          : 'knowledge.notCompiledBody';
+      : tab === 1
+        ? data.libraryFiles?.length
+          ? 'knowledge.libraryBody'
+          : 'knowledge.libraryEmpty'
+        : !data.compiled && data.source?.reason === 'no_corpus'
+          ? 'knowledge.noCorpusBody'
+          : data.compiled
+            ? data.engine?.denseEmbedder
+              ? 'knowledge.indexLiveDense'
+              : 'knowledge.indexLive'
+            : 'knowledge.notCompiledBody';
 
   return (
     <Stack space="space.300">
@@ -258,7 +278,10 @@ export const KnowledgeIntelligence = () => {
         </Lozenge>
       </Inline>
       <Text>{text(bodyKey)}</Text>
-      {tab !== 0 && data.compiledAt ? (
+      {tab !== 0 && tab !== 1 && data.compiledAt ? (
+        <Text>{text('knowledge.compiledAt', { at: data.compiledAt, trigger: text(`knowledge.trigger.${data.trigger}`) })}</Text>
+      ) : null}
+      {tab === 1 && data.compiledAt ? (
         <Text>{text('knowledge.compiledAt', { at: data.compiledAt, trigger: text(`knowledge.trigger.${data.trigger}`) })}</Text>
       ) : null}
       {actionError ? <Text>{actionError}</Text> : null}
@@ -571,85 +594,76 @@ export const KnowledgeIntelligence = () => {
       </Stack>
         </TabPanel>
         <TabPanel>
-      <Stack space="space.200">
-      <Stack space="space.150">
-        {data.engine?.bitbucket ? <Text>{text(`knowledge.bitbucket.${data.engine.bitbucket}`)}</Text> : null}
-        {data.engine?.vector ? <Text>{text(`knowledge.vector.${data.engine.vector}`)}</Text> : null}
-        {data.engine?.lexical ? <Text>{text(`knowledge.lexical.${data.engine.lexical}`)}</Text> : null}
-        {data.engine?.compiler ? <Text>{text(COMPILER_TEXT[data.engine.compiler] || 'knowledge.compiler.model')}</Text> : null}
-      </Stack>
-
-      <Inline shouldWrap space="space.200" alignBlock="start">
-        {data.metrics.map((metric) => (
-          <Box key={metric.key} xcss={metricColumnStyles}>
-            <Metric label={text(metric.label)} value={metric.value} />
-          </Box>
-        ))}
-      </Inline>
-
-      <Stack space="space.150">
-        <Heading size="small" as="h2">
-          {text('knowledge.rawHeading')}
-        </Heading>
-        {data.rawDocuments?.length ? (
-          <List type="unordered">
-            {data.rawDocuments.map((document) => (
-              <ListItem key={document.id}>
-                <Stack space="space.050">
-                  <Text weight="semibold">{`${document.title} · ${document.source}`}</Text>
-                  {document.excerpt ? <Text>{String(document.excerpt).slice(0, 120)}</Text> : null}
-                  {['upload', 'text', 'confluence', 'monitor', 'log', 'external'].includes(document.source) ? (
-                    <Button
-                      appearance="subtle"
-                      disabled={busy}
-                      onClick={() => run(() => invoke('deleteKnowledgeSource', { id: document.id }))}
+      {data.libraryFiles?.length ? (
+        <Box xcss={libraryRowStyles}>
+        <Inline space="space.200" alignBlock="start" shouldWrap={false}>
+          <Box xcss={libraryNavStyles}>
+            <Stack space="space.150">
+              {groupLibraryFiles(data.libraryFiles).map((group) => (
+                <Stack key={group.folder || 'root'} space="space.100">
+                  <Text weight="semibold">{group.folder ? `${group.folder}/` : 'knowledge-base/'}</Text>
+                  {group.files.map((file) => (
+                    <Box
+                      key={file.path}
+                      xcss={selectedPath === file.path ? libraryItemSelectedStyles : libraryItemStyles}
                     >
-                      {text('knowledge.delete')}
-                    </Button>
-                  ) : null}
+                      <Stack space="space.050">
+                        <Pressable
+                          xcss={selectedPath === file.path ? libraryOpenSelectedStyles : libraryOpenStyles}
+                          onClick={() => openLibraryFile(file.path)}
+                        >
+                          <Stack space="space.050">
+                            <Text color={selectedPath === file.path ? 'color.text.selected' : 'color.link'}>
+                              {file.path}
+                            </Text>
+                            <Text>{file.title}</Text>
+                            {file.source ? <Text>{text('knowledge.librarySource', { source: file.source })}</Text> : null}
+                          </Stack>
+                        </Pressable>
+                        {file.deletable ? (
+                          <Button
+                            appearance="subtle"
+                            disabled={busy}
+                            onClick={() =>
+                              run(() =>
+                                invoke('deleteKnowledgeSource', { id: file.id }).then((result) => {
+                                  if (selectedPath === file.path) {
+                                    setSelectedPath('');
+                                    setFileBody('');
+                                    setFileNote('');
+                                  }
+                                  return result;
+                                }),
+                              )
+                            }
+                          >
+                            {text('knowledge.delete')}
+                          </Button>
+                        ) : null}
+                      </Stack>
+                    </Box>
+                  ))}
                 </Stack>
-              </ListItem>
-            ))}
-          </List>
-        ) : (
-          <Text>{text('knowledge.rawEmpty')}</Text>
-        )}
-      </Stack>
-
-      <Stack space="space.150">
-        <Heading size="small" as="h2">
-          {text('knowledge.pipeline')}
-        </Heading>
-        <List type="ordered">
-          {data.pipeline.map((step) => (
-            <ListItem key={step.name}>
-              <Inline space="space.050" alignBlock="baseline" shouldWrap>
-                <Text weight="semibold">{`${text(step.name)} —`}</Text>
-                <Text>{text(step.detail, { count: step.count ?? 0 })}</Text>
-              </Inline>
-            </ListItem>
-          ))}
-        </List>
-      </Stack>
-
-      <Stack space="space.150">
-        <Heading size="small" as="h2">
-          {text('knowledge.updates')}
-        </Heading>
-        <DynamicTable
-          label={text('knowledge.updates')}
-          head={{
-            cells: [
-              { key: 'title', content: text('knowledge.entry') },
-              { key: 'source', content: text('knowledge.source') },
-              { key: 'status', content: text('knowledge.status') },
-            ],
-          }}
-          rows={buildRows(data.updates, navigate, text)}
-          emptyView={<Text>{text('knowledge.empty')}</Text>}
-        />
-      </Stack>
-      </Stack>
+              ))}
+            </Stack>
+          </Box>
+          <Box xcss={libraryBodyStyles}>
+            {selectedPath ? (
+              <Stack space="space.100">
+                <Heading size="small" as="h2">
+                  {selectedPath}
+                </Heading>
+                {fileNote ? <Text>{fileNote}</Text> : <CodeBlock language="markdown" text={fileBody} showLineNumbers />}
+              </Stack>
+            ) : (
+              <Text>{text('knowledge.libraryPick')}</Text>
+            )}
+          </Box>
+        </Inline>
+        </Box>
+      ) : (
+        <Text>{text('knowledge.libraryEmpty')}</Text>
+      )}
         </TabPanel>
         <TabPanel>
       <Stack space="space.150">

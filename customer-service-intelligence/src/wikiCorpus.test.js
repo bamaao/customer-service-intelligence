@@ -41,6 +41,9 @@ test('a problem compiles into linked wiki pages and hybrid search returns that s
     { id: 'PRB-8', source: 'problem', title: '登录失败', text: '密码重置后无法登录。', locator: 'PRB-8', evidence: [], hypotheses: [] },
   ]);
   const compiled = readWikiPage(corpus, 'sources/PRB-7');
+  assert.equal(inspectRaw(corpus, 'PRB-7#L1').text.includes('504'), true);
+  assert.match(readWikiPage(corpus, 'syntheses/PRB-7', ['来源记录的事实']).body, /来源记录的事实/);
+  assert.equal(readWikiPage(corpus, 'syntheses/PRB-7', ['来源记录的事实']).body.includes('未经确认的假设'), false);
   const entity = readWikiPage(corpus, 'entities/SD-9');
   const synthesis = readWikiPage(corpus, 'syntheses/PRB-7');
   const hits = await hybridSearch(corpus, '504');

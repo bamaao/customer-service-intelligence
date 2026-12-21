@@ -39,8 +39,29 @@ export function normalizeIssue(issue) {
           },
         }
       : {}),
+    ...(fields.assignee?.accountId
+      ? {
+          assignee: {
+            accountId: fields.assignee.accountId,
+            name: fields.assignee.displayName || fields.assignee.accountId,
+          },
+        }
+      : {}),
     ...organizationFrom(fields.organization || fields.customfield_10002),
+    ...attachmentsFrom(fields.attachment),
   };
+}
+
+function attachmentsFrom(value) {
+  const attachments = (Array.isArray(value) ? value : [])
+    .map((item) => ({
+      id: item?.id ? String(item.id) : '',
+      filename: item?.filename || '',
+      mimeType: item?.mimeType || '',
+      size: Number(item?.size) || 0,
+    }))
+    .filter((item) => item.id && item.filename);
+  return attachments.length ? { attachments } : {};
 }
 
 function organizationFrom(value) {
@@ -117,11 +138,45 @@ export function createJiraClient({
     },
     async issue(key) {
       const response = await requestJira(
-        urlRoute`/rest/api/3/issue/${key}?fields=summary,description,priority,status,issuetype,project,reporter,customfield_10002`,
+        urlRoute`/rest/api/3/issue/${key}?fields=summary,description,priority,status,issuetype,project,reporter,assignee,customfield_10002,attachment`,
         { headers: { Accept: 'application/json' } },
       );
       const body = await readJson(response);
       return body ? normalizeIssue(body) : null;
+    },
+    async comments(key) {
+      const response = await requestJira(urlRoute`/rest/api/3/issue/${key}/comment`, {
+        headers: { Accept: 'application/json' },
+      });
+      const body = await readJson(response);
+      return (body?.comments ?? []).map((item) => ({
+        id: String(item.id ?? ''),
+        author: item.author?.displayName || '',
+        body: adfToText(item.body).trim(),
+      }));
+    },
+    async sla(key) {
+      try {
+        const response = await requestJira(urlRoute`/rest/servicedeskapi/request/${key}/sla`, {
+          headers: { Accept: 'application/json' },
+        });
+        const body = await readJson(response);
+        const cycle = (body?.values ?? [])
+          .map((item) => item.ongoingCycle || item.completedCycles?.[0])
+          .find(Boolean);
+        if (!cycle) {
+          return null;
+        }
+        return {
+          breached: Boolean(cycle.breached),
+          remainingMillis: Number.isFinite(cycle.remainingTime?.millis) ? cycle.remainingTime.millis : null,
+        };
+      } catch (error) {
+        if (error?.status === 400 || error?.status === 401 || error?.status === 403 || error?.status === 404) {
+          return null;
+        }
+        throw error;
+      }
     },
     async issueDocuments(jql, maxResults) {
       const response = await requestJira(
@@ -212,15 +267,22 @@ export function createJiraClient({
     },
     async createDraft({ spaceKey, title }) {
       const safe = String(title).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-      const response = await requestConfluence(urlRoute`/wiki/rest/api/content`, {
+      const spaceResponse = await requestConfluence(urlRoute`/wiki/api/v2/spaces?keys=${spaceKey}`, {
+        headers: { Accept: 'application/json' },
+      });
+      const spaces = await readJson(spaceResponse);
+      const spaceId = spaces?.results?.[0]?.id;
+      if (!spaceId) {
+        throw productError({ status: 404 });
+      }
+      const response = await requestConfluence(urlRoute`/wiki/api/v2/pages`, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          type: 'page',
-          title,
-          space: { key: spaceKey },
+          spaceId: String(spaceId),
           status: 'draft',
-          body: { storage: { value: `<p>${safe}</p>`, representation: 'storage' } },
+          title,
+          body: { representation: 'storage', value: `<p>${safe}</p>` },
         }),
       });
       const body = await readJson(response);

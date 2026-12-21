@@ -1,4 +1,4 @@
-import { fetch } from '@forge/api';
+import api, { fetch } from '@forge/api';
 import { makeResolver } from '@forge/resolver';
 import { createCompilerClient } from './compiler.js';
 import { createEmbeddingClient } from './embedder.js';
@@ -10,8 +10,13 @@ import { createForgeObjectStore } from './objectStore.js';
 import { createSqlProblemStore } from './problemSql.js';
 import { recordIntake } from './issueIntake.js';
 import { createReadHandlers, handleConfluencePageEvent, ingestQueuedKnowledge, runScheduledLint } from './readModel.js';
+import { createRovoActions } from './rovoActions.js';
 
 const jira = createJiraClient();
+const jiraAsApp = createJiraClient({
+  requestJira: (...args) => api.asApp().requestJira(...args),
+  requestConfluence: (...args) => api.asApp().requestConfluence(...args),
+});
 const bitbucket = createBitbucketClient();
 const problemStore = createSqlProblemStore();
 const objectStore = createForgeObjectStore();
@@ -20,7 +25,7 @@ const vectorIndex = createVectorIndex({ fetch, env: process.env });
 const wikiIndex = createSqlWikiIndex();
 const model = createCompilerClient({ fetch, env: process.env });
 
-export const onIssueCreated = (event) => recordIntake(problemStore, event);
+export const onIssueCreated = (event) => recordIntake(problemStore, event, jiraAsApp);
 
 export const onKnowledgeLint = (event) =>
   runScheduledLint({
@@ -68,17 +73,21 @@ function backgroundContext(event, context) {
   return context || null;
 }
 
-export const handler = makeResolver(
-  createReadHandlers({
-    jira,
-    bitbucket,
-    problemStore,
-    objectStore,
-    embedder,
-    vectorIndex,
-    wikiIndex,
-    model,
-    actionWriter: createActionWriter(jira),
-    enqueueIngest: enqueueWikiIngest,
-  }),
-);
+const readHandlers = createReadHandlers({
+  jira,
+  bitbucket,
+  problemStore,
+  objectStore,
+  embedder,
+  vectorIndex,
+  wikiIndex,
+  model,
+  actionWriter: createActionWriter(jira),
+  enqueueIngest: enqueueWikiIngest,
+});
+const rovo = createRovoActions(readHandlers);
+
+export const handler = makeResolver(readHandlers);
+export const rovoReadTicket = (payload, context) => rovo.readTicket(payload, context);
+export const rovoReadProblem = (payload, context) => rovo.readProblem(payload, context);
+export const rovoSearchWiki = (payload, context) => rovo.searchWiki(payload, context);

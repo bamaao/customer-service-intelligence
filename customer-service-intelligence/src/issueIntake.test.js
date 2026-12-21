@@ -84,3 +84,37 @@ test('a second ticket with the same version and error waits for a person instead
   assert.deepEqual(listed.map((item) => item.id), ['PRB-ITS-6267']);
   assert.deepEqual((await store.read('PRB-ITS-6267')).tickets, ['ITS-6267']);
 });
+
+test('intake reloads the issue when the created event has no description', async () => {
+  const store = createMemoryProblemStore();
+  const reads = [];
+  const result = await recordIntake(
+    store,
+    {
+      issue: {
+        key: 'ITS-6268',
+        fields: {
+          summary: '订单API 升级到 3.2.1 后，Contoso 订单提交返回 504',
+        },
+      },
+    },
+    {
+      async issue(key) {
+        reads.push(key);
+        return {
+          key,
+          summary: '订单API 升级到 3.2.1 后，Contoso 订单提交返回 504',
+          description: 'Contoso 报告：生产环境 prod-cn 升级到 3.2.1 之后，提交订单返回 HTTP 504。环境：prod-cn。',
+          organization: { id: '5', name: 'Contoso' },
+        };
+      },
+    },
+  );
+  const saved = await store.read('PRB-ITS-6268');
+
+  assert.equal(result.accepted, true);
+  assert.deepEqual(reads, ['ITS-6268']);
+  assert.equal(saved.understanding.find((item) => item.label === 'ticket.environment').value, 'prod');
+  assert.equal(saved.gaps.find((gap) => gap.id === 'GAP-environment').status, 'Filled');
+  assert.equal(saved.context[0].value, 'Contoso');
+});

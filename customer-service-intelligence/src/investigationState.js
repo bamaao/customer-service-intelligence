@@ -1,4 +1,7 @@
+import { investigationPolicy } from './domainPack.js';
 import { observeTicket } from './queue.js';
+
+export const INVESTIGATION_POLICY = investigationPolicy;
 
 const STEPS = [
   'Problem Understanding',
@@ -39,12 +42,11 @@ const VALIDATION_METHODS = new Set([
 ]);
 const ATTESTED_METHODS = new Set(['monitoring_note', 'log_excerpt', 'incident_status', 'recurrence']);
 const CONFIDENCE_LEVELS = new Set(['low', 'medium', 'high']);
-export const INVESTIGATION_POLICY = {
-  maxTasks: 8,
-  maxDepth: 2,
-  maxRetries: 1,
-  leaseMs: 1000,
-  maxParallel: 4,
+const INVESTIGATION_STATUS_ALIAS = {
+  Verified: 'Completed',
+  AwaitingHuman: 'AwaitingHumanInput',
+  Stopped: 'Blocked',
+  SolutionExecuted: 'Completed',
 };
 const PLAN_TASK_TYPES = {
   similar_ticket: 'search_similar_tickets',
@@ -572,9 +574,13 @@ export function recordValidation(state, { planId, result, method, observation, p
 export function planInvestigation(state, policy = INVESTIGATION_POLICY) {
   const next = copy(state);
   ensureInvestigation(next);
+  if (next.investigation.hold === 'cancelled') {
+    next.investigation.status = 'Cancelled';
+    return syncGaps(next);
+  }
   const tasks = next.investigation.tasks;
   if (next.investigation.depth >= policy.maxDepth || tasks.length >= policy.maxTasks) {
-    next.investigation.status = 'Stopped';
+    next.investigation.status = 'Blocked';
     return syncGaps(next);
   }
   const created = [];
@@ -588,7 +594,7 @@ export function planInvestigation(state, policy = INVESTIGATION_POLICY) {
       continue;
     }
     if (tasks.length + created.length >= policy.maxTasks) {
-      next.investigation.status = 'Stopped';
+      next.investigation.status = 'Blocked';
       break;
     }
     const human = gap.kind === 'request_information';
@@ -625,6 +631,12 @@ export function planInvestigation(state, policy = INVESTIGATION_POLICY) {
 export function prepareInvestigationRun(state, { now = 0, policy = INVESTIGATION_POLICY } = {}) {
   const next = copy(state);
   ensureInvestigation(next);
+  if (next.investigation.hold === 'paused' || next.investigation.hold === 'cancelled') {
+    if (next.investigation.hold === 'cancelled') {
+      next.investigation.status = 'Cancelled';
+    }
+    return syncGaps(next);
+  }
   const clock = Number(now);
   for (const task of next.investigation.tasks) {
     if (task.status === 'Running' && Number(task.leaseUntil) <= clock) {
@@ -714,6 +726,253 @@ export function cancelInvestigationTask(state, { taskId } = {}) {
   }
   next.investigation.status = investigationStatus(next);
   return syncGaps(next);
+}
+
+export function pauseInvestigation(state) {
+  if (state.status === 'Closed' || state.investigation?.hold === 'cancelled') {
+    throw new Error('investigation cannot be paused');
+  }
+  return note(
+    state,
+    'pause_investigation',
+    'Pause investigation',
+    'investigation_paused',
+    'Investigation paused. Planned tasks stay stored.',
+    (next) => {
+      ensureInvestigation(next);
+      next.investigation.hold = 'paused';
+    },
+  );
+}
+
+export function resumeInvestigation(state) {
+  if (state.investigation?.hold !== 'paused') {
+    throw new Error('investigation is not paused');
+  }
+  return note(
+    state,
+    'resume_investigation',
+    'Resume investigation',
+    'investigation_resumed',
+    'Investigation resumed.',
+    (next) => {
+      ensureInvestigation(next);
+      next.investigation.hold = null;
+    },
+  );
+}
+
+export function cancelInvestigation(state) {
+  if (state.status === 'Closed') {
+    throw new Error('closed problem cannot be cancelled');
+  }
+  return note(
+    state,
+    'cancel_investigation',
+    'Cancel investigation',
+    'investigation_cancelled',
+    'Investigation cancelled. Completed tasks stay recorded.',
+    (next) => {
+      ensureInvestigation(next);
+      next.investigation.hold = 'cancelled';
+      next.investigation.status = 'Cancelled';
+      for (const task of next.investigation.tasks) {
+        if (task.status !== 'Completed' && task.status !== 'DeadLetter') {
+          task.status = 'Cancelled';
+          task.leaseUntil = null;
+        }
+      }
+    },
+  );
+}
+
+export function replanInvestigation(state) {
+  if (state.investigation?.hold === 'cancelled') {
+    throw new Error('investigation is cancelled');
+  }
+  const planned = planInvestigation(state);
+  planned.audit.push({
+    id: sequenceId('AUD', planned.audit.length + 1),
+    action: 'investigation_replanned',
+    taskId: 'RPL',
+    summary: 'Replanned the open evidence gaps.',
+  });
+  return planned;
+}
+
+export function searchBudgetOpen(state, limit = INVESTIGATION_POLICY.maxSearches) {
+  const hold = state.investigation?.hold;
+  if (hold === 'paused' || hold === 'cancelled') {
+    return false;
+  }
+  return (state.investigation?.searches || 0) < limit;
+}
+
+export function chargeSearch(state, limit = INVESTIGATION_POLICY.maxSearches) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  next.investigation.searches = (next.investigation.searches || 0) + 1;
+  if (next.investigation.searches >= limit) {
+    next.investigation.status = 'Blocked';
+  }
+  return next;
+}
+
+export function markSearchBlocked(state) {
+  const next = copy(state);
+  ensureInvestigation(next);
+  next.investigation.status = 'Blocked';
+  return next;
+}
+
+export function stampTrace(state, traceId) {
+  const id = requiredText(traceId, 'trace id');
+  const next = copy(state);
+  ensureInvestigation(next);
+  next.investigation.traceId = id;
+  next.audit.push({
+    id: sequenceId('AUD', next.audit.length + 1),
+    action: 'trace',
+    taskId: 'TRC',
+    summary: id,
+  });
+  return next;
+}
+
+export function mergeProblems(target, source, { reason } = {}) {
+  if (!target?.id || !source?.id || target.id === source.id) {
+    throw new Error('merge needs two different problems');
+  }
+  if (target.status === 'Closed' || source.status === 'Closed') {
+    throw new Error('closed problem cannot be merged');
+  }
+  const why = requiredText(reason, 'merge reason');
+  const next = copy(target);
+  for (const ticket of source.tickets || []) {
+    if (!next.tickets.includes(ticket)) {
+      next.tickets.push(ticket);
+    }
+    addRelationship(next, 'reported_as', ticket);
+  }
+  for (const item of source.evidence || []) {
+    if (next.evidence.some((found) => found.evidenceType === item.evidenceType && found.sourceObjectId === item.sourceObjectId)) {
+      continue;
+    }
+    next.evidence.push({ ...item, id: sequenceId('EV', next.evidence.length + 1) });
+  }
+  for (const item of source.relationships || []) {
+    if (!RELATIONSHIPS.has(item.relation) || item.relation === 'reported_as') {
+      continue;
+    }
+    if (next.relationships.some((found) => found.relation === item.relation && found.toId === item.toId)) {
+      continue;
+    }
+    next.relationships.push({
+      ...item,
+      id: sequenceId('REL', next.relationships.length + 1),
+      fromId: next.id,
+    });
+  }
+  const merged = syncGaps(next);
+  merged.audit.push({
+    id: sequenceId('AUD', merged.audit.length + 1),
+    action: 'problem_merged',
+    taskId: 'MRG',
+    summary: `${source.id}: ${why}`,
+  });
+  const retired = syncGaps(copy(source));
+  retired.status = 'Closed';
+  retired.mergedInto = target.id;
+  retired.audit.push({
+    id: sequenceId('AUD', retired.audit.length + 1),
+    action: 'problem_merged',
+    taskId: 'MRG',
+    summary: `merged into ${target.id}: ${why}`,
+  });
+  return { target: merged, source: retired };
+}
+
+export function splitProblem(state, { problemId, ticketKeys, summary } = {}) {
+  const keys = [...new Set((Array.isArray(ticketKeys) ? ticketKeys : []).map((item) => String(item || '').trim()).filter(Boolean))];
+  if (!problemId || problemId === state.id) {
+    throw new Error('split needs a new problem id');
+  }
+  if (keys.length === 0 || keys.length >= (state.tickets || []).length || keys.some((key) => !state.tickets.includes(key))) {
+    throw new Error('split must move some but not all tickets');
+  }
+  const remaining = copy(state);
+  remaining.tickets = remaining.tickets.filter((key) => !keys.includes(key));
+  remaining.relationships = (remaining.relationships || []).filter(
+    (item) => !(item.relation === 'reported_as' && keys.includes(item.toId)),
+  );
+  const kept = syncGaps(remaining);
+  kept.audit.push({
+    id: sequenceId('AUD', kept.audit.length + 1),
+    action: 'problem_split',
+    taskId: 'SPL',
+    summary: `${keys.join(',')} -> ${problemId}`,
+  });
+  let created = openProblem(null, {
+    problemId,
+    summary: summary || state.summary,
+    ticketKey: keys[0],
+    description: state.description || '',
+  });
+  for (const key of keys.slice(1)) {
+    created = linkTicket(created, key);
+  }
+  created.audit.push({
+    id: sequenceId('AUD', created.audit.length + 1),
+    action: 'problem_split',
+    taskId: 'SPL',
+    summary: `split from ${state.id}`,
+  });
+  return { remaining: kept, created };
+}
+
+export function relationshipGraph(state) {
+  const nodes = [];
+  const seen = new Set();
+  const addNode = (id, kind) => {
+    if (!id || seen.has(`${kind}:${id}`)) {
+      return;
+    }
+    seen.add(`${kind}:${id}`);
+    nodes.push({ id, kind });
+  };
+  addNode(state?.id, 'problem');
+  for (const ticket of state?.tickets || []) {
+    addNode(ticket, 'ticket');
+  }
+  for (const item of state?.evidence || []) {
+    addNode(item.sourceObjectId, item.evidenceType);
+  }
+  for (const item of state?.relationships || []) {
+    addNode(item.toId, item.relation);
+  }
+  const edges = [];
+  const edgeKeys = new Set();
+  const addEdge = (from, relation, to) => {
+    const key = `${from}|${relation}|${to}`;
+    if (!from || !to || edgeKeys.has(key)) {
+      return;
+    }
+    edgeKeys.add(key);
+    edges.push({ from, relation, to });
+  };
+  for (const ticket of state?.tickets || []) {
+    addEdge(state.id, 'reported_as', ticket);
+  }
+  for (const item of state?.evidence || []) {
+    addEdge(state.id, 'evidence', item.sourceObjectId);
+  }
+  for (const item of state?.relationships || []) {
+    if (item.relation === 'reported_as') {
+      continue;
+    }
+    addEdge(item.fromId || state.id, item.relation, item.toId);
+  }
+  return { nodes, edges };
 }
 
 export function recordRelationship(state, { relation, toId, evidenceId } = {}) {
@@ -1043,7 +1302,11 @@ export function toResolution(state) {
       relationships: current.relationships,
       understanding: current.understanding || [],
       context: current.context || [],
-      investigation: current.investigation || { status: 'Running', depth: 0, tasks: [] },
+      graph: relationshipGraph(current),
+      investigation: {
+        ...(current.investigation || { depth: 0, tasks: [] }),
+        status: canonicalInvestigationStatus(current.investigation?.status),
+      },
     },
   };
 }
@@ -1066,7 +1329,7 @@ function blank(problemId, summary) {
   return {
     id: problemId,
     summary,
-    status: 'Investigation',
+    status: 'Open',
     tickets: [],
     steps: STEPS.map((name, index) => ({
       name,
@@ -1087,7 +1350,7 @@ function blank(problemId, summary) {
     relationships: [],
     understanding: [],
     context: [],
-    investigation: { status: 'Running', depth: 0, tasks: [] },
+    investigation: { status: 'Planned', depth: 0, tasks: [], hold: null, searches: 0, traceId: null },
   };
 }
 
@@ -1180,10 +1443,13 @@ function copy(state) {
 }
 
 function copyInvestigation(investigation) {
-  const current = investigation || { status: 'Running', depth: 0, tasks: [] };
+  const current = investigation || { status: 'Planned', depth: 0, tasks: [] };
   return {
-    status: current.status || 'Running',
+    status: canonicalInvestigationStatus(current.status),
     depth: current.depth || 0,
+    hold: current.hold || null,
+    searches: current.searches || 0,
+    traceId: current.traceId || null,
     tasks: (current.tasks || []).map((task) => ({
       ...task,
       dependencyIds: [...(task.dependencyIds || [])],
@@ -1214,22 +1480,44 @@ function dependenciesDone(task, state) {
   );
 }
 
+export function canonicalInvestigationStatus(status) {
+  if (!status) {
+    return 'Planned';
+  }
+  return INVESTIGATION_STATUS_ALIAS[status] || status;
+}
+
 function investigationStatus(state) {
+  if (state.investigation?.hold === 'cancelled') {
+    return 'Cancelled';
+  }
   if ((state.plans || []).some((plan) => plan.validationStatus === 'Passed')) {
-    return 'Verified';
+    return 'Completed';
   }
+  if ((state.investigation?.searches || 0) >= INVESTIGATION_POLICY.maxSearches) {
+    return 'Blocked';
+  }
+  const tasks = state.investigation?.tasks || [];
   const waiting = (state.gaps || []).some((gap) => gap.kind === 'request_information' && gap.status === 'Open');
-  if (waiting || (state.investigation.tasks || []).some((task) => task.status === 'AwaitingHuman')) {
-    return 'AwaitingHuman';
+  if (waiting || tasks.some((task) => task.status === 'AwaitingHuman')) {
+    return 'AwaitingHumanInput';
   }
-  const pending = (state.investigation.tasks || []).some((task) => task.status === 'Planned' || task.status === 'Running');
+  const runnable = tasks.some((task) => task.status === 'Planned' || task.status === 'Running' || task.status === 'Failed');
+  const completed = tasks.some((task) => task.status === 'Completed');
+  const dead = tasks.some((task) => task.status === 'DeadLetter');
+  if (dead && !runnable) {
+    return 'Failed';
+  }
+  if (completed && runnable) {
+    return 'PartiallyCompleted';
+  }
   const openRetrieval = (state.gaps || []).some((gap) => searchableGap(gap));
   const executed = (state.actions || []).some((action) => action.status === 'Executed');
-  if (!pending && !openRetrieval && executed) {
-    return 'SolutionExecuted';
+  if (!runnable && !openRetrieval && executed) {
+    return 'Completed';
   }
-  if (!pending && !openRetrieval) {
-    return 'Stopped';
+  if (!runnable && !openRetrieval) {
+    return tasks.length > 0 ? 'Completed' : 'Planned';
   }
   return 'Running';
 }
@@ -1329,7 +1617,53 @@ function syncGaps(state) {
   );
   next.gaps = gaps;
   refreshSteps(next);
+  refreshProblemStatus(next);
   return next;
+}
+
+function refreshProblemStatus(state) {
+  if (state.status === 'Closed') {
+    return;
+  }
+  const previous = state.status === 'Investigation' ? 'Investigating' : state.status;
+  if ((state.actions || []).some((item) => item.status === 'AwaitingApproval')) {
+    state.status = 'AwaitingApproval';
+    return;
+  }
+  if (
+    (state.plans || []).some(
+      (plan) => plan.validationStatus === 'In Progress' || plan.validationStatus === 'Requires Human Review',
+    )
+  ) {
+    state.status = 'Validation';
+    return;
+  }
+  const confirmed = (state.hypotheses || []).some((item) => item.status === 'Confirmed');
+  const passed = (state.plans || []).some((plan) => plan.validationStatus === 'Passed');
+  if (confirmed && passed) {
+    state.status = 'Resolved';
+    return;
+  }
+  const failed = (state.plans || []).some(
+    (plan) => plan.validationStatus === 'Failed' || plan.validationStatus === 'Inconclusive',
+  );
+  if (failed && (previous === 'Resolved' || previous === 'Reopened')) {
+    state.status = 'Reopened';
+    return;
+  }
+  if ((state.actions || []).some((item) => item.status === 'Executed' && item.actionType !== 'confluence_draft')) {
+    state.status = 'InResolution';
+    return;
+  }
+  if ((state.gaps || []).some((gap) => gap.kind === 'request_information' && gap.status === 'Open')) {
+    state.status = 'AwaitingInformation';
+    return;
+  }
+  if ((state.tickets || []).length === 0) {
+    state.status = 'Open';
+    return;
+  }
+  state.status = 'Investigating';
 }
 
 function searchableGap(gap) {

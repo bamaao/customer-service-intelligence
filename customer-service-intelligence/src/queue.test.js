@@ -13,6 +13,7 @@ import {
   JIRA_SEARCH_MAX_RESULTS,
   loadLiveWorkspace,
   observeTicket,
+  ticketSlaRisk,
   WORKSPACE_ROWS_PER_PAGE,
   similarJql,
   workspaceFromCounts,
@@ -157,6 +158,30 @@ test('sla field errors are omitted and other queue errors propagate', async () =
     search: async () => [],
   };
   await assert.rejects(loadLiveWorkspace(forbidden), (error) => error.status === 403);
+});
+
+test('ticket SLA risk is a counted rule, not a probability', () => {
+  const risk = ticketSlaRisk({
+    issue: { priority: 'High', status: 'Waiting for support' },
+    sla: { breached: true, remainingMillis: 0 },
+  });
+  assert.equal(risk.prediction, false);
+  assert.equal(risk.level, 'breached');
+  assert.equal(risk.reasons.includes('ticket.basisSlaBreached'), true);
+  assert.equal(JSON.stringify(risk).includes('probability'), false);
+  const ticket = buildLiveTicket({
+    issue: { key: 'SD-1', summary: 'Timeout', priority: 'High', status: 'Open' },
+    comments: [{ id: '1', author: 'Ada', body: 'Still failing' }],
+    sla: { breached: false, remainingMillis: 60 * 60 * 1000 },
+  });
+  assert.equal(ticket.ticket.comments[0].body, 'Still failing');
+  assert.equal(ticket.ticket.slaRisk.level, 'watch');
+  const localized = ticketSlaRisk({
+    issue: { priority: '严重', status: '等待支持', assignee: { accountId: 'acct-1' } },
+  });
+  assert.equal(localized.level, 'watch');
+  assert.equal(localized.reasons.includes('ticket.basisHigh'), true);
+  assert.equal(localized.reasons.includes('ticket.basisWaiting'), true);
 });
 
 test('the workspace keeps every search page for the numbered table', async () => {

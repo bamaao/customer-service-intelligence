@@ -2,22 +2,29 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  cancelInvestigation,
   cancelInvestigationTask,
+  chargeSearch,
   confirmCause,
   confirmHypothesis,
   finishAction,
   finishInvestigationTask,
   linkTicket,
+  mergeProblems,
   openProblem,
   INVESTIGATION_POLICY,
+  pauseInvestigation,
   planInvestigation,
   prepareInvestigationRun,
+  relationshipGraph,
   proposeHypothesis,
   proposeSolution,
   recordEvidence,
   recordRelationship,
   recordValidation,
   rejectHypothesis,
+  resumeInvestigation,
+  splitProblem,
   stageAction,
 } from './investigationState.js';
 
@@ -72,7 +79,7 @@ test('evidence keeps event time apart from collection time and a passed hypothes
     observation: 'Error rate was still 4%.',
   });
   assert.equal(failed.hypotheses[0].status, 'Proposed');
-  assert.equal(failed.status, 'Investigation');
+  assert.equal(failed.status, 'AwaitingInformation');
   assert.equal(failed.investigation.depth, 1);
   assert.ok(failed.investigation.tasks.length > 0);
   const passed = recordValidation(state, {
@@ -81,8 +88,8 @@ test('evidence keeps event time apart from collection time and a passed hypothes
     method: 'test_result',
   });
   assert.equal(passed.hypotheses[0].status, 'Supported');
-  assert.equal(passed.investigation.status, 'Verified');
-  assert.equal(passed.status, 'Investigation');
+  assert.equal(passed.investigation.status, 'Completed');
+  assert.equal(passed.status, 'AwaitingInformation');
   const confirmed = confirmHypothesis(passed, {
     hypothesisId: 'HYP-0001',
     confirmer: 'Ada',
@@ -133,7 +140,7 @@ test('investigation tasks run in parallel until a dependency, then retry and sto
   assert.ok(bug);
   assert.deepEqual(change.dependencyIds, [bug.id]);
   assert.equal(knowledge.priority, 0);
-  assert.equal(state.investigation.status, 'AwaitingHuman');
+  assert.equal(state.investigation.status, 'AwaitingHumanInput');
 
   state = openProblem(null, {
     problemId: 'PRB-3',
@@ -142,7 +149,7 @@ test('investigation tasks run in parallel until a dependency, then retry and sto
     description: 'HTTP 504 in production',
   });
   const supplied = planInvestigation(state);
-  assert.equal(supplied.investigation.status, 'AwaitingHuman');
+  assert.equal(supplied.investigation.status, 'AwaitingHumanInput');
   const version = supplied.understanding.find((item) => item.label === 'ticket.version');
   assert.equal(version, undefined);
 
@@ -209,8 +216,8 @@ test('investigation tasks run in parallel until a dependency, then retry and sto
   });
   limited.investigation.depth = 2;
   limited = planInvestigation(limited);
-  assert.equal(limited.investigation.status, 'Stopped');
-  assert.equal(limited.status, 'Investigation');
+  assert.equal(limited.investigation.status, 'Blocked');
+  assert.equal(limited.status, 'Investigating');
 });
 
 test('an executed action with no open retrieval is solution executed and the problem stays open', () => {
@@ -234,6 +241,59 @@ test('an executed action with no open retrieval is solution executed and the pro
   staged.state.actions.find((action) => action.id === staged.action.id).status = 'Ready';
   const approved = finishAction(staged.state, { actionId: staged.action.id, ok: true, resultRef: 'note-1' });
   const planned = planInvestigation(approved);
-  assert.equal(planned.investigation.status, 'SolutionExecuted');
-  assert.equal(planned.status, 'Investigation');
+  assert.equal(planned.investigation.status, 'Completed');
+  assert.equal(planned.status, 'InResolution');
+});
+
+test('pause keeps tasks unclaimed until resume, and cancel stops the investigation', () => {
+  let state = openProblem(null, {
+    problemId: 'PRB-8',
+    summary: 'API timeout',
+    ticketKey: 'SD-8',
+    description: 'HTTP 504 in production on 3.2.1',
+  });
+  state = planInvestigation(state);
+  const paused = pauseInvestigation(state);
+  const held = prepareInvestigationRun(paused, { now: 1_000, policy: { ...INVESTIGATION_POLICY, maxParallel: 8 } });
+  assert.equal(held.investigation.hold, 'paused');
+  assert.equal(held.investigation.tasks.some((task) => task.status === 'Running'), false);
+  const resumed = prepareInvestigationRun(resumeInvestigation(held), {
+    now: 2_000,
+    policy: { ...INVESTIGATION_POLICY, maxParallel: 8 },
+  });
+  assert.equal(resumed.investigation.hold, null);
+  assert.equal(resumed.investigation.tasks.some((task) => task.status === 'Running'), true);
+  const cancelled = cancelInvestigation(resumed);
+  assert.equal(cancelled.investigation.status, 'Cancelled');
+  assert.equal(cancelled.investigation.tasks.some((task) => task.status === 'Running'), false);
+});
+
+test('merge keeps both tickets and closes the source, and split leaves a ticket behind', () => {
+  const left = openProblem(null, { problemId: 'PRB-9', summary: 'API timeout', ticketKey: 'SD-9' });
+  let right = openProblem(null, { problemId: 'PRB-10', summary: 'API timeout', ticketKey: 'SD-10' });
+  right = recordEvidence(right, { evidenceType: 'bug', sourceObjectId: 'BUG-10', summary: 'Pool timeout' });
+  const merged = mergeProblems(left, right, { reason: 'Same version and 504' });
+  assert.deepEqual(merged.target.tickets, ['SD-9', 'SD-10']);
+  assert.equal(merged.target.evidence.some((item) => item.sourceObjectId === 'BUG-10'), true);
+  assert.equal(merged.source.status, 'Closed');
+  assert.match(merged.target.audit.at(-1).summary, /PRB-10/);
+  const split = splitProblem(merged.target, { problemId: 'PRB-11', ticketKeys: ['SD-10'], summary: 'API timeout' });
+  assert.deepEqual(split.remaining.tickets, ['SD-9']);
+  assert.deepEqual(split.created.tickets, ['SD-10']);
+  assert.throws(() => splitProblem(split.remaining, { problemId: 'PRB-12', ticketKeys: ['SD-9'] }), /not all tickets/);
+});
+
+test('the relationship graph lists the problem, its ticket, and evidence', () => {
+  let state = openProblem(null, { problemId: 'PRB-13', summary: 'API timeout', ticketKey: 'SD-13' });
+  state = recordEvidence(state, { evidenceType: 'incident', sourceObjectId: 'INC-13', summary: 'Gateway incident' });
+  const graph = relationshipGraph(state);
+  assert.equal(graph.nodes.some((node) => node.id === 'SD-13' && node.kind === 'ticket'), true);
+  assert.equal(graph.edges.some((edge) => edge.to === 'INC-13' && edge.relation === 'evidence'), true);
+});
+
+test('search charges stop at the supplied limit', () => {
+  const state = openProblem(null, { problemId: 'PRB-14', summary: 'API timeout', ticketKey: 'SD-14' });
+  const charged = chargeSearch(state, 1);
+  assert.equal(charged.investigation.status, 'Blocked');
+  assert.equal(charged.investigation.searches, 1);
 });

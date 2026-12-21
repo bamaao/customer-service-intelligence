@@ -205,6 +205,12 @@ export const ADD_RELATIONSHIP_CONFIRMER = `ALTER TABLE problem_relationships ADD
 
 export const ADD_RELATIONSHIP_BASIS = `ALTER TABLE problem_relationships ADD COLUMN basis VARCHAR(2000) NULL`;
 
+export const ADD_PROBLEM_HOLD = `ALTER TABLE problems ADD COLUMN investigation_hold VARCHAR(32) NULL`;
+
+export const ADD_PROBLEM_TRACE = `ALTER TABLE problems ADD COLUMN investigation_trace VARCHAR(64) NULL`;
+
+export const ADD_PROBLEM_SEARCHES = `ALTER TABLE problems ADD COLUMN investigation_searches INT NULL`;
+
 export const CREATE_PLAN_TASKS = `CREATE TABLE IF NOT EXISTS plan_tasks (
   problem_id VARCHAR(64) NOT NULL,
   task_id VARCHAR(64) NOT NULL,
@@ -296,7 +302,10 @@ const runner = migrationRunner
   .enqueue('v038_add_relationship_evidence', ADD_RELATIONSHIP_EVIDENCE)
   .enqueue('v039_add_relationship_confirmer', ADD_RELATIONSHIP_CONFIRMER)
   .enqueue('v040_add_relationship_basis', ADD_RELATIONSHIP_BASIS)
-  .enqueue('v041_create_plan_tasks', CREATE_PLAN_TASKS);
+  .enqueue('v041_create_plan_tasks', CREATE_PLAN_TASKS)
+  .enqueue('v042_add_problem_hold', ADD_PROBLEM_HOLD)
+  .enqueue('v043_add_problem_trace', ADD_PROBLEM_TRACE)
+  .enqueue('v044_add_problem_searches', ADD_PROBLEM_SEARCHES);
 
 export const applyMigrations = () => runner.run();
 

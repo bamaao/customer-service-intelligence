@@ -89,9 +89,19 @@ test('a forbidden workspace list is an empty change set', async () => {
       return response(403, {});
     },
   });
-  assert.deepEqual(await client.changes('SD-9'), { pullRequests: [], commits: [], deployments: [] });
+  assert.deepEqual(await client.changes('SD-9'), {
+    pullRequests: [],
+    commits: [],
+    deployments: [],
+    reason: 'workspace_scopes_unavailable',
+  });
   assert.equal(calls, 1);
-  assert.deepEqual(await client.changes('not a key'), { pullRequests: [], commits: [], deployments: [] });
+  assert.deepEqual(await client.changes('not a key'), {
+    pullRequests: [],
+    commits: [],
+    deployments: [],
+    reason: 'invalid_issue_key',
+  });
 });
 
 test('a failed bitbucket request is an empty change set', async () => {
@@ -99,5 +109,10 @@ test('a failed bitbucket request is an empty change set', async () => {
     route,
     requestBitbucket: async () => response(500, {}),
   });
-  assert.deepEqual(await client.changes('SD-9'), { pullRequests: [], commits: [], deployments: [] });
+  assert.deepEqual(await client.changes('SD-9'), {
+    pullRequests: [],
+    commits: [],
+    deployments: [],
+    reason: 'workspace_scopes_unavailable',
+  });
 });

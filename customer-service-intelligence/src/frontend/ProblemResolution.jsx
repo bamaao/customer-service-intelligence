@@ -155,6 +155,10 @@ export const ProblemResolution = ({ problemId }) => {
   const [actionTarget, setActionTarget] = useState('');
   const [actionSummary, setActionSummary] = useState('');
   const [supplied, setSupplied] = useState({});
+  const [mergeSource, setMergeSource] = useState('');
+  const [mergeReason, setMergeReason] = useState('');
+  const [splitKeys, setSplitKeys] = useState('');
+  const [splitId, setSplitId] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -409,12 +413,33 @@ export const ProblemResolution = ({ problemId }) => {
         </Stack>
       </Box>
 
+      {(problem.audit || []).length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.timeline')}
+          </Heading>
+          <List type="ordered">
+            {problem.audit.map((item) => (
+              <ListItem key={item.id}>
+                <Text>{item.action ? `${item.action}: ${text(item.summary)}` : text(item.summary)}</Text>
+              </ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
       {problem.investigation ? (
         <Stack space="space.150">
           <Heading size="small" as="h2">
             {text('problem.investigation')}
           </Heading>
           <Text>{text(`problem.investigationStatus.${problem.investigation.status}`)}</Text>
+          {problem.investigation.hold === 'paused' ? <Text>{text('problem.investigationPaused')}</Text> : null}
+          {problem.investigation.traceId ? (
+            <Text size="small" color="color.text.subtle">
+              {text('problem.trace', { id: problem.investigation.traceId })}
+            </Text>
+          ) : null}
           {(problem.investigation.tasks || []).map((task) => (
             <Inline key={task.id} space="space.100" alignBlock="center" shouldWrap>
               <Text>
@@ -432,9 +457,67 @@ export const ProblemResolution = ({ problemId }) => {
             </Inline>
           ))}
           {persisted ? (
-            <Button appearance="primary" onClick={() => run('advanceInvestigation', { problemId })}>
-              {text('problem.advanceInvestigation')}
-            </Button>
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Button
+                appearance="primary"
+                isDisabled={problem.investigation.hold === 'paused' || problem.investigation.hold === 'cancelled'}
+                onClick={() => run('advanceInvestigation', { problemId })}
+              >
+                {text('problem.advanceInvestigation')}
+              </Button>
+              <Button appearance="subtle" onClick={() => run('replanInvestigation', { problemId })}>
+                {text('problem.replanInvestigation')}
+              </Button>
+              {problem.investigation.hold === 'paused' ? (
+                <Button appearance="subtle" onClick={() => run('resumeInvestigation', { problemId })}>
+                  {text('problem.resumeInvestigation')}
+                </Button>
+              ) : (
+                <Button appearance="subtle" onClick={() => run('pauseInvestigation', { problemId })}>
+                  {text('problem.pauseInvestigation')}
+                </Button>
+              )}
+              <Button appearance="subtle" onClick={() => run('cancelInvestigation', { problemId })}>
+                {text('problem.cancelInvestigation')}
+              </Button>
+            </Inline>
+          ) : null}
+          {persisted ? (
+            <Stack space="space.100">
+              <Heading size="small" as="h3">
+                {text('problem.merge')}
+              </Heading>
+              <Textfield value={mergeSource} placeholder={text('problem.mergeSource')} onChange={(event) => setMergeSource(event.target.value)} />
+              <Textfield value={mergeReason} placeholder={text('problem.mergeReason')} onChange={(event) => setMergeReason(event.target.value)} />
+              <Button
+                appearance="subtle"
+                onClick={() =>
+                  run('mergeProblems', { problemId, sourceProblemId: mergeSource.trim(), reason: mergeReason.trim() })
+                }
+              >
+                {text('problem.mergeAction')}
+              </Button>
+              <Heading size="small" as="h3">
+                {text('problem.split')}
+              </Heading>
+              <Textfield value={splitKeys} placeholder={text('problem.splitKeys')} onChange={(event) => setSplitKeys(event.target.value)} />
+              <Textfield value={splitId} placeholder={text('problem.splitId')} onChange={(event) => setSplitId(event.target.value)} />
+              <Button
+                appearance="subtle"
+                onClick={() =>
+                  run('splitProblem', {
+                    problemId,
+                    ticketKeys: splitKeys
+                      .split(',')
+                      .map((item) => item.trim())
+                      .filter(Boolean),
+                    newProblemId: splitId.trim(),
+                  })
+                }
+              >
+                {text('problem.splitAction')}
+              </Button>
+            </Stack>
           ) : null}
         </Stack>
       ) : null}
@@ -505,6 +588,27 @@ export const ProblemResolution = ({ problemId }) => {
               </Stack>
             );
           })}
+        </Stack>
+      ) : null}
+
+      {problem.graph?.edges?.length ? (
+        <Stack space="space.150">
+          <Heading size="small" as="h2">
+            {text('problem.graph')}
+          </Heading>
+          <List type="unordered">
+            {problem.graph.edges.map((edge) => (
+              <ListItem key={`${edge.from}-${edge.relation}-${edge.to}`}>
+                <Text>
+                  {text('problem.graphEdge', {
+                    from: edge.from,
+                    relation: text(`problem.relation.${edge.relation}`),
+                    to: edge.to,
+                  })}
+                </Text>
+              </ListItem>
+            ))}
+          </List>
         </Stack>
       ) : null}
 

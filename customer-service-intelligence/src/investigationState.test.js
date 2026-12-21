@@ -25,6 +25,28 @@ import {
   toResolution,
 } from './investigationState.js';
 
+test('problem status follows the lifecycle instead of staying on investigation', () => {
+  const opened = openProblem(null, {
+    problemId: 'PRB-7',
+    summary: 'Timeouts',
+    ticketKey: 'SD-1',
+  });
+  assert.equal(opened.status, 'AwaitingInformation');
+
+  const supplied = supplyField(supplyField(opened, { label: 'ticket.version', value: '3.2.1' }), {
+    label: 'ticket.environment',
+    value: 'production',
+  });
+  assert.equal(supplied.status, 'Investigating');
+
+  const waiting = stageAction(supplied, {
+    actionType: 'jsm_note',
+    target: 'SD-1',
+    summary: 'Need a note',
+  });
+  assert.equal(waiting.state.status, 'AwaitingApproval');
+});
+
 test('opening a problem can link several tickets and keeps the same investigation', () => {
   const opened = openProblem(null, {
     problemId: 'PRB-7',
@@ -34,7 +56,7 @@ test('opening a problem can link several tickets and keeps the same investigatio
   const linked = linkTicket(linkTicket(opened, 'SD-2'), 'SD-1');
 
   assert.deepEqual(linked.tickets, ['SD-1', 'SD-2']);
-  assert.equal(linked.status, 'Investigation');
+  assert.equal(linked.status, 'AwaitingInformation');
   assert.equal(linked.hypotheses.length, 0);
   assert.equal(openProblem(linked, { problemId: 'PRB-7', ticketKey: 'SD-3' }).id, 'PRB-7');
   assert.deepEqual(openProblem(linked, { problemId: 'PRB-7', ticketKey: 'SD-3' }).tickets, [
@@ -58,7 +80,7 @@ test('diagnostic and review append recoverable tasks without confirming a hypoth
   const reviewed = submitReview(diagnosed);
 
   assert.equal(reviewed.hypotheses[0].status, 'Under Investigation');
-  assert.equal(reviewed.status, 'Investigation');
+  assert.equal(reviewed.status, 'AwaitingInformation');
   assert.deepEqual(
     reviewed.tasks.map((task) => [task.id, task.dependsOnTaskId, task.taskType]),
     [
@@ -127,11 +149,11 @@ test('incident, bug, and pull request stay evidence and a failed solution return
     method: 'support_confirmation',
   });
 
-  assert.equal(failed.status, 'Investigation');
+  assert.equal(failed.status, 'AwaitingInformation');
   assert.equal(failed.plans[0].validationStatus, 'Failed');
   assert.equal(failed.hypotheses[0].status, 'Under Investigation');
   assert.equal(failed.steps.find((step) => step.name === 'Resolution Validation').status, 'Pending');
-  assert.equal(passed.status, 'Investigation');
+  assert.equal(passed.status, 'AwaitingInformation');
   assert.equal(passed.hypotheses[0].status, 'Supported');
   assert.equal(passed.plans[0].validationCriteria, 'Timeout rate stays under 1% for 30 minutes');
   assert.equal(passed.plans[0].risk, 'Raising the limit can increase latency');
@@ -213,7 +235,7 @@ test('high-risk writes wait for approval and knowledge is published only from re
   assert.equal(blocked.execute, false);
   assert.equal(blocked.state.status, 'AwaitingApproval');
   assert.equal(rejected.execute, false);
-  assert.equal(rejected.state.status, 'Investigation');
+  assert.equal(rejected.state.status, 'AwaitingInformation');
   assert.equal(approved.execute, true);
   assert.equal(again.execute, false);
   assert.equal(linked.actions.filter((item) => item.actionType === 'link_bug').length, 1);
@@ -222,7 +244,7 @@ test('high-risk writes wait for approval and knowledge is published only from re
   assert.equal(replied.hypotheses[0].status, 'Under Investigation');
   assert.equal(published.knowledge[0].status, 'Published');
   assert.equal(published.hypotheses[0].status, 'Under Investigation');
-  assert.equal(published.status, 'Investigation');
+  assert.equal(published.status, 'InResolution');
 });
 
 test('evidence gaps and relationships follow observations and never become causes', () => {
@@ -321,7 +343,7 @@ test('only a person can confirm a hypothesis after validation passes', () => {
   assert.equal(confirmed.hypotheses[0].status, 'Confirmed');
   assert.equal(confirmed.hypotheses[0].confirmer, 'Ada');
   assert.equal(confirmed.hypotheses[0].confirmationBasis, 'Timeout rate stayed under 1% for 30 minutes.');
-  assert.equal(confirmed.status, 'Investigation');
+  assert.equal(confirmed.status, 'Resolved');
   assert.equal(confirmed.knowledge[0].status, 'Pending compilation');
   assert.equal(confirmed.knowledge[0].sourceHypothesisId, 'HYP-0001');
   assert.match(confirmed.knowledge[0].body, /EV-0001 BUG-1/);
@@ -455,5 +477,5 @@ test('a problem closes only after published knowledge and a failed index keeps t
   const reverted = revertPublication(state, 'KNW-0001');
   assert.equal(reverted.knowledge[0].status, 'Pending review');
   assert.equal(reverted.actions[0].status, 'Failed');
-  assert.equal(reverted.status, 'Investigation');
+  assert.equal(reverted.status, 'AwaitingInformation');
 });
