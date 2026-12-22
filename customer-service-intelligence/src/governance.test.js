@@ -10,7 +10,10 @@ test('governance keeps the defaults when the stored value is empty or out of ran
   assert.deepEqual(governanceFrom({ retentionDays: 30, maxSearches: 8 }, governanceDefaults), {
     retentionDays: 30,
     maxSearches: 8,
+    projectKeys: [],
   });
+  assert.deepEqual(governanceFrom({ projectKeys: 'ito, ITS' }, governanceDefaults).projectKeys, ['ITO', 'ITS']);
+  assert.deepEqual(governanceFrom({ projectKeys: '' }, governanceDefaults).projectKeys, []);
 });
 
 test('a zero retention window never expires a derived report', () => {

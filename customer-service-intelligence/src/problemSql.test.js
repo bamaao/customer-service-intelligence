@@ -321,3 +321,12 @@ test('a missing problem reads as empty', async () => {
   const loaded = await createSqlProblemStore(sql, async () => {}).read('PRB-missing');
   assert.equal(loaded, null);
 });
+
+test('deleting a problem removes its sql rows', async () => {
+  const sql = scriptedSql([]);
+  const store = createSqlProblemStore(sql, async () => {});
+  const result = await store.delete('PRB-ITS-6267');
+  assert.equal(result.deleted, true);
+  assert.equal(sql.calls.some((call) => call.query === 'DELETE FROM problems WHERE problem_id = ?' && call.params[0] === 'PRB-ITS-6267'), true);
+  assert.equal(sql.calls.some((call) => call.query === 'DELETE FROM problem_tickets WHERE problem_id = ?'), true);
+});

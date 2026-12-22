@@ -301,6 +301,10 @@ test('section five walks from the ticket text to a closed problem', async () => 
   let drafts = 0;
   const problemStore = createMemoryProblemStore();
   const objectStore = createMemoryObjectStore();
+  await objectStore.put(
+    'csi/governance.json',
+    JSON.stringify({ retentionDays: 0, maxSearches: 32, projectKeys: ['SD'] }),
+  );
   const handlers = createReadHandlers({
     problemStore,
     objectStore,

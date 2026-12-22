@@ -2,13 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  HIGH_JQL,
-  OPEN_JQL,
-  SLA_JQL,
   bugJql,
   incidentJql,
   buildLiveTicket,
   confluenceCql,
+  openJql,
+  slaJql,
   searchTerms,
   JIRA_SEARCH_MAX_RESULTS,
   loadLiveWorkspace,
@@ -50,9 +49,14 @@ test('queue counts become workspace metrics and leave out a failed sla query', (
 
 test('similar and confluence queries quote the summary and keep the issue key out', () => {
   assert.equal(
-    similarJql('SD-9', 'API "timeout" windows'),
-    'text ~ "API timeout windows" AND key != SD-9 ORDER BY updated DESC',
+    similarJql('SD-9', 'API "timeout" windows', '', ['SD']),
+    'project = SD AND text ~ "API timeout windows" AND key != SD-9 ORDER BY updated DESC',
   );
+  assert.equal(
+    similarJql('SD-9', 'API "timeout" windows', '', ['ITS', 'ITO']),
+    'project in (ITS, ITO) AND text ~ "API timeout windows" AND key != SD-9 ORDER BY updated DESC',
+  );
+  assert.equal(similarJql('SD-9', 'API "timeout" windows'), null);
   assert.equal(confluenceCql('API "timeout" windows'), 'type = page AND text ~ "API timeout windows"');
   assert.equal(similarJql('not a key', 'timeout windows'), null);
   assert.equal(similarJql('SD-9', 'a'), null);
@@ -100,9 +104,10 @@ test('ticket text yields observations and not a conclusion', () => {
   assert.equal(bugJql('Pool exhaustion'), 'issuetype in (Bug, 缺陷) AND text ~ "Pool exhaustion" ORDER BY updated DESC');
   assert.equal(bugJql('a'), null);
   assert.equal(
-    incidentJql('API timeout'),
-    'issuetype in (Incident, "[System] Incident") AND text ~ "API timeout" ORDER BY updated DESC',
+    incidentJql('API timeout', '', ['SD']),
+    'project = SD AND issuetype in (Incident, "[System] Incident") AND text ~ "API timeout" ORDER BY updated DESC',
   );
+  assert.equal(incidentJql('API timeout'), null);
   assert.equal(incidentJql('a'), null);
 });
 
@@ -112,40 +117,81 @@ test('order 504 searches keep version and error and ignore the customer name', (
 
   assert.deepEqual(searchTerms(contoso), ['订单API', '3.2.1', '504']);
   assert.equal(
-    similarJql('ITS-6268', contoso),
-    'text ~ "订单API 3.2.1 504" AND key != ITS-6268 ORDER BY updated DESC',
+    similarJql('ITS-6268', contoso, '', ['ITS']),
+    'project = ITS AND text ~ "订单API 3.2.1 504" AND key != ITS-6268 ORDER BY updated DESC',
   );
   assert.equal(
     bugJql(northwind),
     'issuetype in (Bug, 缺陷) AND text ~ "订单API 3.2.1 504" ORDER BY updated DESC',
   );
   assert.equal(
-    incidentJql(northwind),
-    'issuetype in (Incident, "[System] Incident") AND text ~ "订单API 3.2.1 504" ORDER BY updated DESC',
+    incidentJql(northwind, '', ['ITS']),
+    'project = ITS AND issuetype in (Incident, "[System] Incident") AND text ~ "订单API 3.2.1 504" ORDER BY updated DESC',
   );
 });
 
-test('sla field errors are omitted and other queue errors propagate', async () => {
-  assert.equal(SLA_JQL, `${OPEN_JQL} AND "Time to resolution" = breached()`);
-  assert.doesNotMatch(SLA_JQL, /probability|predict/i);
+test('queue queries stay inside the specified jira projects', async () => {
+  assert.equal(openJql(['ITS']), 'project = ITS AND resolution is EMPTY');
+  assert.equal(openJql(['ITS', 'ITO']), 'project in (ITS, ITO) AND resolution is EMPTY');
+  assert.equal(openJql([]), null);
+  assert.doesNotMatch(openJql(['ITS']), /projectType = service_desk/);
   const calls = [];
   const jira = {
     count: async (jql) => {
       calls.push(jql);
-      if (jql === SLA_JQL) {
+      return 1;
+    },
+    search: async (jql) => {
+      calls.push(jql);
+      return [];
+    },
+  };
+
+  await loadLiveWorkspace(jira, ['ITO']);
+  assert.equal(calls.every((jql) => jql.includes('project = ITO')), true);
+  assert.equal(calls.some((jql) => jql.includes('projectType = service_desk')), false);
+
+  const idle = [];
+  await loadLiveWorkspace(
+    {
+      count: async (jql) => {
+        idle.push(jql);
+        return 1;
+      },
+      search: async (jql) => {
+        idle.push(jql);
+        return [];
+      },
+    },
+    [],
+  );
+  assert.deepEqual(idle, []);
+});
+
+test('sla field errors are omitted and other queue errors propagate', async () => {
+  const open = openJql(['SD']);
+  const high = `${open} AND priority in (High, Highest)`;
+  const sla = `${open} AND "Time to resolution" = breached()`;
+  assert.equal(slaJql(['SD']), sla);
+  assert.doesNotMatch(sla, /probability|predict/i);
+  const calls = [];
+  const jira = {
+    count: async (jql) => {
+      calls.push(jql);
+      if (jql === sla) {
         const error = new Error('bad jql');
         error.status = 400;
         throw error;
       }
-      if (jql === HIGH_JQL) return 2;
+      if (jql === high) return 2;
       if (jql.includes('assignee')) return 1;
       return 5;
     },
     search: async () => [],
   };
 
-  const workspace = await loadLiveWorkspace(jira);
-  assert.equal(calls.includes(OPEN_JQL), true);
+  const workspace = await loadLiveWorkspace(jira, ['SD']);
+  assert.equal(calls.includes(open), true);
   assert.equal(workspace.metrics.find((metric) => metric.key === 'sla'), undefined);
   assert.equal(workspace.metrics[0].value, 5);
 
@@ -157,7 +203,7 @@ test('sla field errors are omitted and other queue errors propagate', async () =
     },
     search: async () => [],
   };
-  await assert.rejects(loadLiveWorkspace(forbidden), (error) => error.status === 403);
+  await assert.rejects(loadLiveWorkspace(forbidden, ['SD']), (error) => error.status === 403);
 });
 
 test('ticket SLA risk is a counted rule, not a probability', () => {
@@ -205,7 +251,7 @@ test('the workspace keeps every search page for the numbered table', async () =>
     },
   };
 
-  const workspace = await loadLiveWorkspace(jira);
+  const workspace = await loadLiveWorkspace(jira, ['SD']);
 
   assert.equal(WORKSPACE_ROWS_PER_PAGE, 20);
   assert.equal(JIRA_SEARCH_MAX_RESULTS, 5000);

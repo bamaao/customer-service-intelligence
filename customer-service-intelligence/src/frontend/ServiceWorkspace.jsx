@@ -140,7 +140,17 @@ export const ServiceWorkspace = () => {
         <Heading size="large" as="h1">
           {text('page.title')}
         </Heading>
-        <SectionMessage appearance="warning" title={text('workspace.blockedTitle')}>
+        <SectionMessage
+          appearance="warning"
+          title={text('workspace.blockedTitle')}
+          actions={
+            blocked === 'projects_not_configured' ? (
+              <SectionMessageAction onClick={() => navigate('/admin')}>
+                {text('workspace.openAdmin')}
+              </SectionMessageAction>
+            ) : undefined
+          }
+        >
           <Text>{text(`workspace.blocked.${blocked}`)}</Text>
         </SectionMessage>
       </Stack>

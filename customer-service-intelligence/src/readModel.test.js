@@ -106,6 +106,44 @@ test('an installed problem page without an id lists saved investigations', async
   assert.equal(JSON.stringify(page).includes('PRB-00128'), false);
 });
 
+test('deleting a saved investigation removes it from the problem directory', async () => {
+  const problemStore = createMemoryProblemStore();
+  await problemStore.save({
+    id: 'PRB-ITS-6267',
+    summary: '订单API 504',
+    status: 'Investigation',
+    tickets: ['ITS-6267'],
+    evidence: [],
+    hypotheses: [],
+    knowledge: [],
+  });
+  await problemStore.save({
+    id: 'PRB-CFS-4',
+    summary: 'Cloudflare HTTP 500',
+    status: 'Investigation',
+    tickets: ['CFS-4'],
+    evidence: [],
+    hypotheses: [],
+    knowledge: [],
+  });
+  const objectStore = createMemoryObjectStore();
+  await objectStore.put('csi-index-vector-PRB-ITS-6267', '{}');
+  const handlers = createReadHandlers({ problemStore, objectStore });
+  const deleted = await handlers.deleteProblem({
+    context: { installation: installed, access: { 'jsm.queue': true } },
+    payload: { problemId: 'PRB-ITS-6267' },
+  });
+  const page = await handlers.getProblemResolution({
+    context: { installation: installed, access: { 'jsm.queue': true } },
+    payload: {},
+  });
+
+  assert.equal(deleted.deleted, true);
+  assert.equal(await problemStore.read('PRB-ITS-6267'), null);
+  assert.equal(await objectStore.get('csi-index-vector-PRB-ITS-6267'), undefined);
+  assert.deepEqual(page.problems.map((item) => item.id), ['PRB-CFS-4']);
+});
+
 test('resolver entry does not invent a problem when the site is not installed', async () => {
   const result = await handler({
     call: { functionKey: 'getProblemResolution', payload: { problemId: 'PRB-00128' } },
@@ -131,6 +169,14 @@ test('pages call resolvers and do not request the container', async () => {
 const fixedNow = () => '2026-12-16T10:00:00.000Z';
 const installed = { id: 'install-1' };
 
+async function savedProjects(objectStore = createMemoryObjectStore(), projectKeys = ['SD']) {
+  await objectStore.put(
+    'csi/governance.json',
+    JSON.stringify({ retentionDays: 0, maxSearches: 32, projectKeys }),
+  );
+  return objectStore;
+}
+
 function counted(reader) {
   let calls = 0;
   return {
@@ -144,17 +190,21 @@ function counted(reader) {
 
 function countedQueue({ open = 0, high = 0, unassigned = 0, sla = 0, issues = [] } = {}) {
   let calls = 0;
+  const queries = [];
   return {
     calls: () => calls,
+    queries: () => queries,
     count: async (jql) => {
       calls += 1;
+      queries.push(jql);
       if (jql.includes('breached')) return sla;
       if (jql.includes('priority')) return high;
       if (jql.includes('assignee')) return unassigned;
       return open;
     },
-    search: async () => {
+    search: async (jql) => {
       calls += 1;
+      queries.push(jql);
       return issues;
     },
   };
@@ -215,6 +265,22 @@ test('an unauthorized workspace ignores invented queue figures', async () => {
   assert.equal(workspace.audit[0].outcome, 'denied');
 });
 
+test('an installed workspace does not pull tickets until projects are saved', async () => {
+  const jira = countedQueue({ open: 3, high: 1, unassigned: 0, sla: 2 });
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    jira,
+    objectStore: createMemoryObjectStore(),
+  });
+
+  const workspace = await handlers.getServiceWorkspace({
+    context: { installation: installed },
+  });
+
+  assert.equal(jira.calls(), 0);
+  assert.deepEqual(workspace, emptyWorkspace('projects_not_configured'));
+});
+
 test('an installation reads the jsm queue and records the allow', async () => {
   const jira = countedQueue({ open: 3, high: 1, unassigned: 0, sla: 2 });
   const handlers = createReadHandlers({
@@ -223,6 +289,7 @@ test('an installation reads the jsm queue and records the allow', async () => {
     },
     now: fixedNow,
     jira,
+    objectStore: await savedProjects(createMemoryObjectStore(), ['ITS']),
   });
 
   const workspace = await handlers.getServiceWorkspace({
@@ -230,6 +297,7 @@ test('an installation reads the jsm queue and records the allow', async () => {
   });
 
   assert.ok(jira.calls() > 0);
+  assert.equal(jira.queries().every((jql) => jql.includes('project = ITS')), true);
   assert.equal(workspace.metrics[0].value, 3);
   assert.equal(workspace.metrics.find((metric) => metric.key === 'sla').value, 2);
   assert.deepEqual(workspace.source, { kind: 'jsm' });
@@ -242,10 +310,37 @@ test('an installation reads the jsm queue and records the allow', async () => {
   ]);
 });
 
+test('workspace queue stays inside the saved jira projects', async () => {
+  const objectStore = createMemoryObjectStore();
+  const queries = [];
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    objectStore,
+    jira: {
+      count: async (jql) => {
+        queries.push(jql);
+        return 1;
+      },
+      search: async (jql) => {
+        queries.push(jql);
+        return [{ key: 'ITO-1', summary: 'Ops', priority: 'Medium', status: 'Open' }];
+      },
+    },
+  });
+  const context = { installation: installed };
+  await handlers.setGovernance({ context, payload: { projectKeys: ['ITO'] } });
+  const workspace = await handlers.getServiceWorkspace({ context });
+  assert.equal(queries.length > 0, true);
+  assert.equal(queries.every((jql) => jql.includes('project = ITO')), true);
+  assert.equal(queries.some((jql) => /projectType = service_desk|project = ITS/.test(jql)), false);
+  assert.equal(workspace.tickets[0].key, 'ITO-1');
+});
+
 test('workspace follows the jira continuation until the queue is complete', async () => {
   const seen = [];
   const handlers = createReadHandlers({
     now: fixedNow,
+    objectStore: await savedProjects(),
     jira: {
       count: async () => 80,
       searchPage: async (_jql, options) => {
@@ -279,6 +374,7 @@ test('workspace follows the jira continuation until the queue is complete', asyn
 test('an authorized queue failure is not replaced by sample data', async () => {
   const handlers = createReadHandlers({
     now: fixedNow,
+    objectStore: await savedProjects(),
     jira: {
       count: async () => {
         throw new Error('queue failed');
@@ -319,6 +415,7 @@ test('an installation builds customer and report figures from the queue and stor
       throw new Error('container is not the customer record');
     },
     problemStore,
+    objectStore: await savedProjects(),
     jira: {
       async count(jql) {
         if (String(jql).includes('breached')) return 2;
@@ -350,6 +447,7 @@ test('an installation builds customer and report figures from the queue and stor
 test('an organization field names the customer and a reporter is not turned into a company', async () => {
   const handlers = createReadHandlers({
     problemStore: createMemoryProblemStore(),
+    objectStore: await savedProjects(),
     jira: {
       async count() {
         return 1;
@@ -390,6 +488,7 @@ test('an organization field names the customer and a reporter is not turned into
 test('customer sla counts only that customer tickets that breached resolution time', async () => {
   const handlers = createReadHandlers({
     problemStore: createMemoryProblemStore(),
+    objectStore: await savedProjects(),
     jira: {
       async count() {
         return 2;
@@ -434,6 +533,7 @@ test('an installation reads the ticket, similar tickets, and confluence without 
       throw new Error('container should not supply an installed ticket');
     },
     now: fixedNow,
+    objectStore: await savedProjects(),
     jira: {
       issue: async () => ({
         key: 'SD-9',
@@ -466,6 +566,7 @@ test('an installation reads the ticket, similar tickets, and confluence without 
   assert.equal(result.source.kind, 'jsm');
   assert.equal(result.ticket.conclusion, undefined);
   assert.equal(result.ticket.evidence.length, 2);
+  assert.match(searches[0], /project = SD/);
   assert.match(searches[0], /key != SD-9/);
   assert.equal(searches.some((query) => String(query).includes('type = page')), true);
   assert.deepEqual(
@@ -506,6 +607,40 @@ test('ticket intelligence keeps comments and a rule-based sla risk', async () =>
   assert.equal(JSON.stringify(result.ticket.slaRisk).includes('probability'), false);
 });
 
+test('ticket intelligence skips similar and incident search until projects are saved', async () => {
+  const searches = [];
+  const handlers = createReadHandlers({
+    now: fixedNow,
+    objectStore: createMemoryObjectStore(),
+    jira: {
+      issue: async () => ({
+        key: 'SD-9',
+        summary: 'Payment timeout',
+        priority: 'High',
+        description: 'Payments time out.',
+        project: 'Support',
+        status: 'Open',
+        issueType: 'Incident',
+      }),
+      search: async (jql) => {
+        searches.push(jql);
+        return [{ key: 'SD-2', summary: 'Earlier timeout' }];
+      },
+      confluence: async () => [],
+    },
+  });
+
+  const result = await handlers.getTicketIntelligence({
+    payload: { ticketKey: 'SD-9' },
+    context: { installation: installed },
+  });
+
+  assert.equal(result.found, true);
+  assert.equal(searches.some((query) => String(query).includes('key != SD-9')), false);
+  assert.equal(searches.some((query) => String(query).includes('[System] Incident')), false);
+  assert.equal(result.ticket.evidence.some((item) => item.title === 'ticket.similarTickets'), false);
+});
+
 test('ticket intelligence shows bugs, incidents, knowledge, organization, and the linked problem', async () => {
   const problemStore = createMemoryProblemStore();
   const linked = openProblem(null, {
@@ -519,6 +654,7 @@ test('ticket intelligence shows bugs, incidents, knowledge, organization, and th
   const handlers = createReadHandlers({
     now: fixedNow,
     problemStore,
+    objectStore: await savedProjects(createMemoryObjectStore(), ['ITS']),
     jira: {
       issue: async () => ({
         key: 'ITS-6268',
@@ -904,7 +1040,7 @@ test('incident intelligence reads stored indexes and does not confirm a hypothes
     tasks: [],
     recommendedActions: [],
   });
-  const objectStore = createMemoryObjectStore();
+  const objectStore = await savedProjects();
   let puts = 0;
   const put = objectStore.put.bind(objectStore);
   objectStore.put = async (key, body) => {
@@ -948,7 +1084,7 @@ test('incident intelligence reads stored indexes and does not confirm a hypothes
 });
 
 test('incident intelligence stays sample when the queue cannot be read', async () => {
-  const objectStore = createMemoryObjectStore();
+  const objectStore = await savedProjects();
   let puts = 0;
   objectStore.put = async () => {
     puts += 1;
@@ -985,7 +1121,15 @@ test('the sidebar lists the workspace pages', async () => {
   assert.match(nav, /\/ticket-intelligence/);
   assert.match(nav, /\/problem-resolution/);
   assert.match(nav, /\/knowledge-base/);
-  assert.doesNotMatch(nav, /\/incident-intelligence|\/analytics-reports|\/agent-workspace|\/admin/);
+  assert.match(nav, /\/admin/);
+  assert.doesNotMatch(nav, /\/incident-intelligence|\/analytics-reports|\/agent-workspace/);
+});
+
+test('admin page selects jira projects instead of typing keys', async () => {
+  const source = await readFile(path.join(root, 'frontend', 'AdminConsole.jsx'), 'utf8');
+  assert.match(source, /CheckboxGroup/);
+  assert.match(source, /data\.projects/);
+  assert.doesNotMatch(source, /setProjectKeys/);
 });
 
 test('ticket and problem pages list real records when opened without an id', async () => {
@@ -1037,6 +1181,8 @@ test('workspace page explains a missing site instead of showing sample figures',
   const source = await readFile(path.join(root, 'frontend', 'ServiceWorkspace.jsx'), 'utf8');
   assert.match(source, /source\?\.kind === 'unavailable'/);
   assert.match(source, /workspace\.blockedTitle/);
+  assert.match(source, /projects_not_configured/);
+  assert.match(source, /navigate\('\/admin'\)/);
   assert.doesNotMatch(source, /JSM-1024/);
 });
 
@@ -1046,6 +1192,10 @@ test('workspace blocked notice is translated', async () => {
     assert.equal(typeof messages.workspace.blockedTitle, 'string');
     assert.equal(typeof messages.workspace.blocked.jsm_not_connected, 'string');
     assert.equal(typeof messages.workspace.blocked.permission_denied, 'string');
+    assert.equal(typeof messages.workspace.blocked.projects_not_configured, 'string');
+    assert.equal(typeof messages.workspace.openAdmin, 'string');
+    assert.equal(typeof messages.nav.admin, 'string');
+    assert.equal(typeof messages.admin.projects, 'string');
     assert.equal(typeof messages.workspace.connected, 'string');
     assert.equal(typeof messages.workspace.notConnected, 'string');
     assert.equal(typeof messages.incident.notRootCause, 'string');
@@ -1906,6 +2056,7 @@ test('library page has no compile action, and lint sits on its own row', async (
   assert.doesNotMatch(source, /invoke\('compileKnowledge'\)/);
   assert.doesNotMatch(source, /knowledge\.compileHint/);
   assert.doesNotMatch(source, /knowledge\.compile'/);
+  assert.doesNotMatch(source, /清除非 Cloudflare/);
   assert.match(lint, /<Inline[\s\S]*knowledge\.lintNow[\s\S]*<\/Inline>/);
   assert.match(source, /labelFor="knowledge-lint-hour"/);
   assert.match(source, /inputId="knowledge-lint-hour"/);
@@ -1992,13 +2143,21 @@ test('deleting one compiled source keeps the rest and does not ingest it again',
   assert.equal(await objectStore.get(removedKey) === undefined, false);
 
   const deleted = await handlers.deleteKnowledgeSource({ context, payload: { id: removed.id } });
+  assert.equal(deleted.sourceDeleted, removed.id);
+  assert.equal(deleted.ingestQueued, true);
+  await ingestQueuedKnowledge({
+    context,
+    problemStore,
+    objectStore,
+    model: { async ingest() { ingests += 1; return { revisions: [] }; } },
+    now: () => '2026-12-17T01:00:00.000Z',
+    trigger: 'delete',
+  });
   const after = JSON.parse(await objectStore.get('csi-wiki-corpus'));
-  assert.equal(ingests, 4);
   assert.equal(after.trigger, 'delete');
   assert.equal(after.raw.some((item) => item.id === removed.id), false);
   assert.equal(after.raw.some((item) => item.id === kept.id), true);
   assert.equal(after.raw.some((item) => item.id === 'confluence-99'), true);
-  assert.equal(deleted.rawDocuments.some((item) => item.id === removed.id), false);
   assert.equal(await objectStore.get(removedKey), undefined);
 
   await handlers.compileKnowledge({ context });
@@ -3175,6 +3334,32 @@ test('rovo read actions reuse the existing resolvers and do not confirm a cause'
   assert.equal(problem.problem.hypotheses.every((item) => item.status !== 'Confirmed'), true);
 });
 
+test('admin console starts with no jira projects', async () => {
+  const handlers = createReadHandlers({
+    objectStore: createMemoryObjectStore(),
+  });
+  const admin = await handlers.getAdminConsole({ context: { installation: installed } });
+  assert.deepEqual(admin.governance.projectKeys, []);
+  assert.deepEqual(admin.projects, []);
+});
+
+test('admin console lists the jira projects that can be pulled', async () => {
+  const handlers = createReadHandlers({
+    objectStore: createMemoryObjectStore(),
+    jira: {
+      projects: async () => [
+        { key: 'ITS', name: 'IT Support', projectTypeKey: 'service_desk' },
+        { key: 'ITO', name: 'IT Ops', projectTypeKey: 'service_desk' },
+      ],
+    },
+  });
+  const admin = await handlers.getAdminConsole({ context: { installation: installed } });
+  assert.deepEqual(admin.projects, [
+    { key: 'ITS', name: 'IT Support', projectTypeKey: 'service_desk' },
+    { key: 'ITO', name: 'IT Ops', projectTypeKey: 'service_desk' },
+  ]);
+});
+
 test('pause, merge, and governance stay on the existing resolvers', async () => {
   const problemStore = createMemoryProblemStore();
   const objectStore = createMemoryObjectStore();
@@ -3198,10 +3383,15 @@ test('pause, merge, and governance stay on the existing resolvers', async () => 
   });
   assert.deepEqual(merged.problem.tickets, ['SD-21', 'SD-22']);
   assert.equal(merged.problem.graph.edges.some((edge) => edge.to === 'SD-22'), true);
-  const saved = await handlers.setGovernance({ context, payload: { retentionDays: 30, maxSearches: 4 } });
+  const saved = await handlers.setGovernance({
+    context,
+    payload: { retentionDays: 30, maxSearches: 4, projectKeys: 'ITS, ITO' },
+  });
   assert.equal(saved.governance.maxSearches, 4);
+  assert.deepEqual(saved.governance.projectKeys, ['ITS', 'ITO']);
   const admin = await handlers.getAdminConsole({ context });
   assert.equal(admin.governance.retentionDays, 30);
+  assert.deepEqual(admin.governance.projectKeys, ['ITS', 'ITO']);
   assert.equal(admin.embedder, false);
   const purged = await handlers.purgeDerivedReports({ context });
   assert.equal(purged.deleted, 0);

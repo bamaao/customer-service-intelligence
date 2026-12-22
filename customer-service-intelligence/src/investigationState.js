@@ -1271,6 +1271,10 @@ export function createMemoryProblemStore() {
       records.set(state.id, stored);
       return structuredClone(stored);
     },
+    async delete(problemId) {
+      records.delete(problemId);
+      return { deleted: true, problemId };
+    },
     async list() {
       return [...records.values()].map((item) => structuredClone(item));
     },

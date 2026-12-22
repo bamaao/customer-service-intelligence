@@ -266,26 +266,7 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
     async save(state) {
       await ensure();
       const problemId = state.id;
-      await query(sql, 'DELETE FROM problem_tickets WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM investigation_steps WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM evidence WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM hypothesis_evidence WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM resolution_plans WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM hypotheses WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM tasks WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM problem_actions WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM knowledge_records WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM investigation_audits WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM evidence_provenance WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM problem_relationships WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM investigation_gaps WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM gap_hits WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM agent_steps WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM agent_runs WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM hypothesis_confirmations WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM problem_observations WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM plan_tasks WHERE problem_id = ?', problemId);
-      await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
+      await deleteProblemRows(sql, problemId);
       await query(
         sql,
         'INSERT INTO problems (problem_id, summary, status, investigation_status, investigation_depth, investigation_hold, investigation_trace, investigation_searches) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -567,6 +548,11 @@ export function createSqlProblemStore(sql = forgeSql, ensure = ensureSchema) {
       }
       return state;
     },
+    async delete(problemId) {
+      await ensure();
+      await deleteProblemRows(sql, problemId);
+      return { deleted: true, problemId };
+    },
     async list() {
       await ensure();
       const [problems, tickets, evidence, hypotheses, knowledge] = await Promise.all([
@@ -616,6 +602,29 @@ function linkedIds(rows, hypothesisId, role) {
 
 function query(sql, statement, ...params) {
   return sql.prepare(statement).bindParams(...params).execute();
+}
+
+async function deleteProblemRows(sql, problemId) {
+  await query(sql, 'DELETE FROM problem_tickets WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM investigation_steps WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM evidence WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM hypothesis_evidence WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM resolution_plans WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM hypotheses WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM tasks WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM problem_actions WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM knowledge_records WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM investigation_audits WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM evidence_provenance WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM problem_relationships WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM investigation_gaps WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM gap_hits WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM agent_steps WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM agent_runs WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM hypothesis_confirmations WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM problem_observations WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM plan_tasks WHERE problem_id = ?', problemId);
+  await query(sql, 'DELETE FROM problems WHERE problem_id = ?', problemId);
 }
 
 function observationId(sequence) {

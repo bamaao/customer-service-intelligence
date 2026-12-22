@@ -1,12 +1,58 @@
-export const OPEN_JQL = 'projectType = service_desk AND resolution is EMPTY';
+const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]+$/;
+
+export function normalizeProjectKeys(value, fallback = []) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(/[,\s]+/);
+  const keys = [
+    ...new Set(
+      raw
+        .map((item) => String(item ?? '').trim().toUpperCase())
+        .filter((key) => PROJECT_KEY_PATTERN.test(key)),
+    ),
+  ];
+  return keys.length > 0 ? keys : [...fallback];
+}
+
+export function projectClause(projectKeys = []) {
+  const keys = normalizeProjectKeys(projectKeys);
+  if (keys.length === 0) {
+    return null;
+  }
+  return keys.length === 1 ? `project = ${keys[0]}` : `project in (${keys.join(', ')})`;
+}
+
+function scopedJql(projectKeys, suffix) {
+  const clause = projectClause(projectKeys);
+  return clause ? `${clause} AND ${suffix}` : null;
+}
+
+export function openJql(projectKeys = []) {
+  return scopedJql(projectKeys, 'resolution is EMPTY');
+}
+
+export function highJql(projectKeys = []) {
+  const open = openJql(projectKeys);
+  return open ? `${open} AND priority in (High, Highest)` : null;
+}
+
+export function unassignedJql(projectKeys = []) {
+  const open = openJql(projectKeys);
+  return open ? `${open} AND assignee is EMPTY` : null;
+}
+
+export function slaJql(projectKeys = []) {
+  const open = openJql(projectKeys);
+  return open ? `${open} AND "Time to resolution" = breached()` : null;
+}
+
+export function queueListJql(projectKeys = []) {
+  const open = openJql(projectKeys);
+  return open ? `${open} ORDER BY updated DESC` : null;
+}
+
 // Rows shown on one table page. The table renders numbered pages from the full queue.
 export const WORKSPACE_ROWS_PER_PAGE = 20;
 // Ceiling of GET /rest/api/3/search/jql. The call may return fewer rows when fields are requested.
 export const JIRA_SEARCH_MAX_RESULTS = 5000;
-export const HIGH_JQL = `${OPEN_JQL} AND priority in (High, Highest)`;
-export const UNASSIGNED_JQL = `${OPEN_JQL} AND assignee is EMPTY`;
-export const SLA_JQL = `${OPEN_JQL} AND "Time to resolution" = breached()`;
-export const QUEUE_LIST_JQL = `${OPEN_JQL} ORDER BY updated DESC`;
 
 const KEY_PATTERN = /^[A-Z][A-Z0-9]+-\d+$/i;
 
@@ -31,15 +77,16 @@ function escapePhrase(value) {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-export function similarJql(key, summary, description = '') {
+export function similarJql(key, summary, description = '', projectKeys = []) {
   if (!KEY_PATTERN.test(String(key ?? ''))) {
     return null;
   }
   const terms = searchTerms(summary, description);
-  if (terms.length === 0) {
+  const clause = projectClause(projectKeys);
+  if (terms.length === 0 || !clause) {
     return null;
   }
-  return `text ~ "${escapePhrase(terms.join(' '))}" AND key != ${key} ORDER BY updated DESC`;
+  return `${clause} AND text ~ "${escapePhrase(terms.join(' '))}" AND key != ${key} ORDER BY updated DESC`;
 }
 
 export function bugJql(summary, description = '') {
@@ -50,12 +97,13 @@ export function bugJql(summary, description = '') {
   return `issuetype in (Bug, 缺陷) AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
 }
 
-export function incidentJql(summary, description = '') {
+export function incidentJql(summary, description = '', projectKeys = []) {
   const terms = searchTerms(summary, description);
-  if (terms.length === 0) {
+  const clause = projectClause(projectKeys);
+  if (terms.length === 0 || !clause) {
     return null;
   }
-  return `issuetype in (Incident, "[System] Incident") AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
+  return `${clause} AND issuetype in (Incident, "[System] Incident") AND text ~ "${escapePhrase(terms.join(' '))}" ORDER BY updated DESC`;
 }
 
 export function observeTicket({ summary = '', description = '' } = {}) {
@@ -233,17 +281,21 @@ export function buildLiveTicket({ issue, similar = [], bugs = [], incidents = []
   };
 }
 
-async function listEntireQueue(jira) {
+async function listEntireQueue(jira, projectKeys) {
   const issues = [];
   let nextPageToken;
+  const listJql = queueListJql(projectKeys);
+  if (!listJql) {
+    return issues;
+  }
   for (;;) {
     const page = typeof jira.searchPage === 'function'
-      ? await jira.searchPage(QUEUE_LIST_JQL, {
+      ? await jira.searchPage(listJql, {
           maxResults: JIRA_SEARCH_MAX_RESULTS,
           ...(nextPageToken ? { nextPageToken } : {}),
         })
       : {
-          issues: await jira.search(QUEUE_LIST_JQL, JIRA_SEARCH_MAX_RESULTS),
+          issues: await jira.search(listJql, JIRA_SEARCH_MAX_RESULTS),
           nextPageToken: null,
           isLast: true,
         };
@@ -257,19 +309,23 @@ async function listEntireQueue(jira) {
   return issues;
 }
 
-export async function loadQueueFacts(jira) {
+export async function loadQueueFacts(jira, projectKeys = []) {
+  const keys = normalizeProjectKeys(projectKeys);
+  if (keys.length === 0) {
+    return { open: 0, high: 0, unassigned: 0, sla: null, issues: [] };
+  }
   const [open, high, unassigned, sla, issues] = await Promise.all([
-    jira.count(OPEN_JQL),
-    jira.count(HIGH_JQL),
-    jira.count(UNASSIGNED_JQL),
-    optionalCount(jira, SLA_JQL),
-    listEntireQueue(jira),
+    jira.count(openJql(keys)),
+    jira.count(highJql(keys)),
+    jira.count(unassignedJql(keys)),
+    optionalCount(jira, slaJql(keys)),
+    listEntireQueue(jira, keys),
   ]);
   return { open, high, unassigned, sla, issues };
 }
 
-export async function loadLiveWorkspace(jira) {
-  return workspaceFromCounts(await loadQueueFacts(jira));
+export async function loadLiveWorkspace(jira, projectKeys = []) {
+  return workspaceFromCounts(await loadQueueFacts(jira, projectKeys));
 }
 
 async function optionalCount(jira, jql) {

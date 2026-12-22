@@ -10,6 +10,7 @@ export const investigationPolicy = {
 export const governanceDefaults = {
   retentionDays: 0,
   maxSearches: investigationPolicy.maxSearches,
+  projectKeys: [],
 };
 
 export const customerServicePack = {

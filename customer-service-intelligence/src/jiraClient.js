@@ -112,6 +112,33 @@ export function createJiraClient({
   route: urlRoute = route,
 } = {}) {
   return {
+    async projects() {
+      const projects = [];
+      let startAt = 0;
+      for (;;) {
+        const response = await requestJira(
+          urlRoute`/rest/api/3/project/search?maxResults=50&startAt=${startAt}`,
+          { headers: { Accept: 'application/json' } },
+        );
+        const body = await readJson(response);
+        const values = Array.isArray(body?.values) ? body.values : [];
+        for (const item of values) {
+          if (!item?.key) {
+            continue;
+          }
+          projects.push({
+            key: String(item.key).toUpperCase(),
+            name: item.name || String(item.key),
+            projectTypeKey: item.projectTypeKey || '',
+          });
+        }
+        if (body?.isLast !== false || values.length === 0) {
+          break;
+        }
+        startAt += values.length;
+      }
+      return projects;
+    },
     async count(jql) {
       const response = await requestJira(urlRoute`/rest/api/3/search/approximate-count`, {
         method: 'POST',

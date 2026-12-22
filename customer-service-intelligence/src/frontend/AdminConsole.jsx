@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import {
   Button,
+  CheckboxGroup,
   Heading,
   Lozenge,
   SectionMessage,
@@ -13,6 +14,16 @@ import {
 } from '@forge/react';
 import { useText } from './text';
 
+function selectedProjectKeys(next) {
+  if (Array.isArray(next)) {
+    return next.map((item) => String(item)).filter(Boolean);
+  }
+  if (Array.isArray(next?.target?.value)) {
+    return next.target.value.map((item) => String(item)).filter(Boolean);
+  }
+  return [];
+}
+
 export const AdminConsole = () => {
   const { text } = useText();
   const [data, setData] = useState(null);
@@ -20,6 +31,7 @@ export const AdminConsole = () => {
   const [reloadKey, setReloadKey] = useState(0);
   const [retentionDays, setRetentionDays] = useState('0');
   const [maxSearches, setMaxSearches] = useState('32');
+  const [selectedKeys, setSelectedKeys] = useState([]);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -33,6 +45,7 @@ export const AdminConsole = () => {
           setData(result);
           setRetentionDays(String(result?.governance?.retentionDays ?? 0));
           setMaxSearches(String(result?.governance?.maxSearches ?? 32));
+          setSelectedKeys(result?.governance?.projectKeys || []);
         }
       })
       .catch((caught) => {
@@ -65,6 +78,16 @@ export const AdminConsole = () => {
   if (!data) {
     return <Spinner size="large" label={text('admin.loading')} />;
   }
+
+  const listed = data.projects || [];
+  const extras = selectedKeys.filter((key) => !listed.some((project) => project.key === key));
+  const projectOptions = [
+    ...listed.map((project) => ({
+      label: `${project.name} (${project.key})`,
+      value: project.key,
+    })),
+    ...extras.map((key) => ({ label: key, value: key })),
+  ];
 
   return (
     <Stack space="space.300">
@@ -105,6 +128,22 @@ export const AdminConsole = () => {
         <Heading size="small" as="h2">
           {text('admin.governance')}
         </Heading>
+        <Text>{text('admin.projects')}</Text>
+        {projectOptions.length > 0 ? (
+          <CheckboxGroup
+            name="jira-projects"
+            options={projectOptions}
+            value={selectedKeys}
+            onChange={(next) => setSelectedKeys(selectedProjectKeys(next))}
+          />
+        ) : (
+          <Text size="small" color="color.text.subtle">
+            {text('admin.projectsEmpty')}
+          </Text>
+        )}
+        <Text size="small" color="color.text.subtle">
+          {text('admin.projectKeys')}
+        </Text>
         <Textfield
           value={retentionDays}
           placeholder={text('admin.retentionDays')}
@@ -130,6 +169,7 @@ export const AdminConsole = () => {
             invoke('setGovernance', {
               retentionDays: Number(retentionDays),
               maxSearches: Number(maxSearches),
+              projectKeys: selectedKeys,
             })
               .then(() => setNotice('admin.governanceSaved'))
               .catch((caught) => setError(caught instanceof Error ? caught.message : text('admin.couldNotLoad')))

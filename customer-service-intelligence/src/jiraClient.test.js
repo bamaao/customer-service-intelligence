@@ -333,3 +333,34 @@ test('creating a bug posts one issue and returns its key', async () => {
   assert.match(calls[0].body, /"name":"Bug"/);
   assert.match(calls[0].body, /Pool exhaustion/);
 });
+
+test('jira client lists every visible project page', async () => {
+  const calls = [];
+  const client = createJiraClient({
+    route,
+    requestJira: async (url) => {
+      calls.push(String(url));
+      if (String(url).includes('startAt=2')) {
+        return response(200, {
+          values: [{ key: 'ITO', name: 'IT Ops', projectTypeKey: 'service_desk' }],
+          isLast: true,
+        });
+      }
+      return response(200, {
+        values: [
+          { key: 'ITS', name: 'IT Support', projectTypeKey: 'service_desk' },
+          { key: 'PLAT', name: 'Platform', projectTypeKey: 'software' },
+        ],
+        isLast: false,
+      });
+    },
+  });
+
+  assert.deepEqual(await client.projects(), [
+    { key: 'ITS', name: 'IT Support', projectTypeKey: 'service_desk' },
+    { key: 'PLAT', name: 'Platform', projectTypeKey: 'software' },
+    { key: 'ITO', name: 'IT Ops', projectTypeKey: 'service_desk' },
+  ]);
+  assert.match(calls[0], /\/rest\/api\/3\/project\/search\?/);
+  assert.match(calls[1], /startAt=2/);
+});

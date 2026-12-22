@@ -34,6 +34,7 @@ const NAV_ITEMS = [
     titleKey: 'nav.knowledgeIntelligence',
     descriptionKey: 'nav.knowledgeIntelligenceDescription',
   },
+  { path: '/admin', titleKey: 'nav.admin' },
 ];
 
 const shellStyles = xcss({
